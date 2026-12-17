@@ -1,0 +1,20 @@
+{
+  "name": "system",
+  "description": "Open macOS apps or URLs, check local time, and run confirmed shell commands.",
+  "version": "0.1.0",
+  "activation_hints": [
+    "open app",
+    "open Safari",
+    "open Chrome",
+    "open URL",
+    "what time is it",
+    "run command",
+    "terminal"
+  ],
+  "permissions": [
+    "system.open",
+    "shell.exec"
+  ],
+  "dependencies": [],
+  "entrypoint": "skill.py"
+}

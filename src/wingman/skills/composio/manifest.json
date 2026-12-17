@@ -1,0 +1,20 @@
+{
+  "name": "composio",
+  "description": "Optional multi-account Fleet connector for Gmail, Calendar, Slack, GitHub, and Notion.",
+  "version": "0.1.0",
+  "activation_hints": [
+    "email",
+    "gmail",
+    "calendar",
+    "slack",
+    "github",
+    "notion"
+  ],
+  "permissions": [
+    "composio.read",
+    "email.send",
+    "message.send"
+  ],
+  "dependencies": [],
+  "entrypoint": "skill.py"
+}

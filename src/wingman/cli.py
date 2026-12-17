@@ -7,22 +7,15 @@ import asyncio
 import queue
 import sys
 import threading
-import time
 from pathlib import Path
 
 from wingman.config import WingmanConfig
 from wingman.inference.compaction import evaluate_context_pressure
-from wingman.inference.engine import InferenceEngine, StreamDelta, resolve_lfm3_model_path
-from wingman.inference.router import DeterministicAction, ModeRouter, RouteOutcome
-from wingman.runtime.bus import EventBus
+from wingman.inference.engine import StreamDelta, resolve_lfm3_model_path
+from wingman.inference.router import DeterministicAction, RouteOutcome
 from wingman.runtime.events import Event, EventType, Priority
-from wingman.runtime.session import Session, is_goodbye_utterance
-
-DEFAULT_SYSTEM_PROMPT = (
-    "You are Wingman, a concise, responsive local personal intelligence assistant on macOS. "
-    "You may receive mid-generation [EVENT: ...] interruptions from the user; immediately adapt "
-    "to corrections or added constraints without repeating superseded steps. Keep spoken replies brief."
-)
+from wingman.runtime.orchestrator import TurnOrchestrator
+from wingman.runtime.session import is_goodbye_utterance
 
 
 def _start_stdin_reader(line_queue: queue.Queue[str | None]) -> threading.Thread:
@@ -51,41 +44,44 @@ async def _run_chat(args: argparse.Namespace) -> int:
         cfg.inference.injection_strategy = args.strategy
     if args.no_router:
         cfg.router.enabled = False
-    cfg.paths.ensure_directories()
 
-    bus = EventBus()
-    session = Session(idle_unload_seconds=cfg.session.idle_unload_seconds)
-    session.activate()
+    line_queue: queue.Queue[str | None] = queue.Queue()
+    _start_stdin_reader(line_queue)
+    loop = asyncio.get_running_loop()
 
-    router = ModeRouter(
-        model_id=cfg.inference.router_model,
-        enabled=cfg.router.enabled,
-        deterministic_fast_path=cfg.router.deterministic_fast_path,
-    )
-    engine = InferenceEngine(cfg.inference)
+    async def read_next_line() -> str | None:
+        return await loop.run_in_executor(None, line_queue.get)
 
-    print("Wingman Cabin (Phase 0 text harness) — warming up MLX...")
-    if router.enabled:
-        r_ms = router.load()
-        print(f"  laya-mlx router ready in {r_ms:.1f} ms")
+    waiting_for_confirmation = False
+
+    async def confirm_in_cli(confirmation_id: str, tool_name: str, preview: str) -> bool:
+        nonlocal waiting_for_confirmation
+        waiting_for_confirmation = True
+        try:
+            sys.stdout.write(f"\n[Confirm:{confirmation_id}] Allow {preview}? [y/N]: ")
+            sys.stdout.flush()
+            ans = await read_next_line()
+            return ans is not None and ans.strip().lower() in ("y", "yes")
+        finally:
+            waiting_for_confirmation = False
+
+    orch = TurnOrchestrator(cfg, confirm_callback=confirm_in_cli)
+
+    print("Wingman Cabin (Phase 1 text harness) — warming up MLX & Hangar...")
+    warm = await orch.startup()
+    if cfg.router.enabled:
+        print(f"  laya-mlx router ready in {warm['router_ms']:.1f} ms")
     else:
         print("  ModeRouter disabled (defaulting to DIRECT)")
-
-    warm = await engine.warmup(DEFAULT_SYSTEM_PROMPT)
     print(
         f"  LFM3 ready in {warm['load_ms']:.1f} ms "
         f"(shape warmup {warm['shape_warmup_ms']:.1f} ms, "
         f"base={int(warm['base_tokens'])} tok, mem={warm['active_memory_mb']:.1f} MB)"
     )
-    print("Commands: /think <msg>, /direct <msg>, /compact, /stats, /bye. Type while streaming to interrupt.\n")
-
-    line_queue: queue.Queue[str | None] = queue.Queue()
-    _start_stdin_reader(line_queue)
-
-    loop = asyncio.get_running_loop()
-
-    async def read_next_line() -> str | None:
-        return await loop.run_in_executor(None, line_queue.get)
+    print(
+        "Commands: /think <msg>, /direct <msg>, /hangar, /memory, /blackbox, "
+        "/compact, /stats, /bye.\nType while streaming to interrupt.\n"
+    )
 
     try:
         while True:
@@ -99,32 +95,47 @@ async def _run_chat(args: argparse.Namespace) -> int:
                 continue
 
             if text in ("/bye", "/quit", "/exit") or is_goodbye_utterance(text):
-                session.enter_dormant()
-                await engine.unload()
-                router.unload()
                 print("wingman> Going dormant. Models unloaded.")
                 break
 
+            if text == "/hangar":
+                for sk in orch.registry.list_skills():
+                    status = "active" if sk.activated else ("enabled" if sk.manifest.enabled else "disabled")
+                    print(f"  [{status}] {sk.manifest.name}: {sk.manifest.description} (tools={sk.tool_names})")
+                continue
+
+            if text == "/memory":
+                items = orch.memory.recall(limit=15)
+                print("  [memory.md]" if items else "  [memory.md] (empty)")
+                for item in items:
+                    print(f"  - {item}")
+                continue
+
+            if text == "/blackbox":
+                calls = orch.blackbox.recent_tool_calls(limit=8)
+                turns = orch.blackbox.recent_turns(limit=5)
+                print(f"  [Black Box] recent turns={len(turns)}, tool_calls={len(calls)}")
+                for c in calls:
+                    print(f"    {c['tool_name']} [{c['tier']}] ok={bool(c['ok'])} ({c['duration_ms']:.1f} ms): {c['summary'][:80]}")
+                continue
+
             if text == "/stats":
                 pressure = evaluate_context_pressure(
-                    engine.state.context_tokens,
+                    orch.engine.state.context_tokens,
                     max_tokens=cfg.inference.max_context_tokens,
                     trigger_tokens=cfg.inference.compaction_trigger_tokens,
                 )
                 print(
-                    f"[stats] epoch={session.generation_epoch} "
-                    f"ctx={engine.state.context_tokens}/{cfg.inference.max_context_tokens} "
-                    f"({pressure.pressure.value}) compactions={engine.state.compaction_count} "
-                    f"mem={engine.backend.active_memory_mb:.1f} MB"
+                    f"[stats] epoch={orch.session.generation_epoch} "
+                    f"ctx={orch.engine.state.context_tokens}/{cfg.inference.max_context_tokens} "
+                    f"({pressure.pressure.value}) compactions={orch.engine.state.compaction_count} "
+                    f"mem={orch.engine.backend.active_memory_mb:.1f} MB"
                 )
                 continue
 
             if text == "/compact":
-                res = await engine.compact_context()
-                print(
-                    f"[compact] {res['before_tokens']} -> {res['after_tokens']} tok "
-                    f"(count={res['compaction_count']})"
-                )
+                res = await orch.engine.compact_context()
+                print(f"[compact] {res['before_tokens']} -> {res['after_tokens']} tok")
                 continue
 
             forced_mode: str | None = None
@@ -135,29 +146,6 @@ async def _run_chat(args: argparse.Namespace) -> int:
                 forced_mode = "DIRECT"
                 text = text[len("/direct ") :].strip()
 
-            await bus.publish(
-                Event(
-                    type=EventType.TEXT_INPUT,
-                    source="cabin.cli",
-                    session_id=session.session_id,
-                    epoch=session.generation_epoch,
-                    payload={"text": text},
-                )
-            )
-
-            decision = router.route(text)
-            if decision.outcome == RouteOutcome.BYPASS_DETERMINISTIC and forced_mode is None:
-                session.bump_epoch()
-                print(
-                    f"wingman> [BYPASS:{decision.deterministic_action}] "
-                    f"({decision.latency_ms:.2f} ms)"
-                )
-                continue
-
-            mode = forced_mode or ("THINK" if decision.outcome == RouteOutcome.THINK else "DIRECT")
-            session.touch()
-            epoch = session.generation_epoch
-
             def on_delta(delta: StreamDelta) -> None:
                 if delta.thinking_delta:
                     sys.stdout.write(f"\033[2m{delta.thinking_delta}\033[0m")
@@ -165,37 +153,41 @@ async def _run_chat(args: argparse.Namespace) -> int:
                 if delta.spoken_delta:
                     sys.stdout.write(delta.spoken_delta)
                     sys.stdout.flush()
-                for tc in delta.tool_calls:
-                    sys.stdout.write(f"\n[tool_call] {tc['name']}({tc['arguments']})\n")
-                    sys.stdout.flush()
 
-            sys.stdout.write(f"wingman[{mode}]> ")
+            def on_tool_result(name: str, args_dict: dict, res) -> None:
+                status = "ok" if res.ok else "err"
+                sys.stdout.write(f"\n  [tool:{name} {status} {res.duration_ms:.1f}ms] {res.summary.splitlines()[0][:100]}\n")
+                sys.stdout.flush()
+
+            sys.stdout.write("wingman> ")
             sys.stdout.flush()
 
-            gen_task = asyncio.create_task(
-                engine.generate_user_turn(text, mode=mode, epoch=epoch, on_delta=on_delta)
+            turn_task = asyncio.create_task(
+                orch.run_turn(text, forced_mode=forced_mode, on_delta=on_delta, on_tool_result=on_tool_result)
             )
 
-            # Watch stdin concurrently so user can interrupt mid-generation!
             pending_interrupt: str | None = None
-            while not gen_task.done():
+            while not turn_task.done():
+                if waiting_for_confirmation:
+                    await asyncio.sleep(0.02)
+                    continue
                 try:
                     maybe_line = line_queue.get_nowait()
                     if maybe_line is None:
-                        engine.request_interrupt()
+                        orch.engine.request_interrupt()
                         break
                     stripped = maybe_line.strip()
                     if stripped:
                         pending_interrupt = stripped
-                        session.bump_epoch()
-                        engine.request_interrupt()
-                        await bus.publish(
+                        orch.session.bump_epoch()
+                        orch.engine.request_interrupt()
+                        await orch.bus.publish(
                             Event(
                                 type=EventType.USER_INTERRUPT,
                                 source="cabin.cli",
-                                session_id=session.session_id,
+                                session_id=orch.session.session_id,
                                 priority=Priority.P0_CRITICAL,
-                                epoch=session.generation_epoch,
+                                epoch=orch.session.generation_epoch,
                                 payload={"text": stripped},
                             )
                         )
@@ -203,84 +195,58 @@ async def _run_chat(args: argparse.Namespace) -> int:
                 except queue.Empty:
                     await asyncio.sleep(0.015)
 
-            outcome = await gen_task
+            turn_res = await turn_task
+            if turn_res.bypassed:
+                print(f"[BYPASS:{turn_res.deterministic_action}] ({turn_res.decision.latency_ms:.2f} ms)")
+                continue
             print()
 
             while pending_interrupt is not None:
                 inj_text = pending_interrupt
                 pending_interrupt = None
                 if inj_text in ("/bye", "/quit", "/exit") or is_goodbye_utterance(inj_text):
-                    session.enter_dormant()
-                    await engine.unload()
-                    router.unload()
                     print("wingman> Going dormant. Models unloaded.")
                     return 0
                 if inj_text == "/stats":
-                    pressure = evaluate_context_pressure(
-                        engine.state.context_tokens,
-                        max_tokens=cfg.inference.max_context_tokens,
-                        trigger_tokens=cfg.inference.compaction_trigger_tokens,
-                    )
-                    print(
-                        f"[stats] epoch={session.generation_epoch} "
-                        f"ctx={engine.state.context_tokens}/{cfg.inference.max_context_tokens} "
-                        f"({pressure.pressure.value}) compactions={engine.state.compaction_count} "
-                        f"mem={engine.backend.active_memory_mb:.1f} MB"
-                    )
+                    print(f"[stats] epoch={orch.session.generation_epoch} ctx={orch.engine.state.context_tokens}")
                     break
 
-                det = router.route(inj_text)
-                if det.outcome == RouteOutcome.BYPASS_DETERMINISTIC and det.deterministic_action in (
+                prior_spoken = turn_res.outcome.spoken_text if turn_res.outcome else ""
+                sys.stdout.write("wingman[INT]> ")
+                sys.stdout.flush()
+                turn_res = await orch.continue_after_interrupt(
+                    inj_text,
+                    prior_spoken_prefix=prior_spoken,
+                    on_delta=on_delta,
+                    on_tool_result=on_tool_result,
+                )
+                if turn_res.bypassed and turn_res.deterministic_action in (
                     DeterministicAction.STOP_CONTINUOUS,
                     DeterministicAction.CANCEL_ACTIVE,
                 ):
-                    print(f"wingman> [INTERRUPTED:{det.deterministic_action}]")
+                    print(f"[INTERRUPTED:{turn_res.deterministic_action}]")
                     break
-
-                inj_mode = "THINK" if det.outcome == RouteOutcome.THINK else "DIRECT"
-                sys.stdout.write(f"wingman[INT->{inj_mode}]> ")
-                sys.stdout.flush()
-                gen_task = asyncio.create_task(
-                    engine.inject_event_and_generate(
-                        "USER_INTERRUPT",
-                        inj_text,
-                        mode=inj_mode,
-                        epoch=session.generation_epoch,
-                        prior_spoken_prefix=outcome.spoken_text,
-                        on_delta=on_delta,
-                    )
-                )
-                while not gen_task.done():
-                    try:
-                        maybe_line = line_queue.get_nowait()
-                        if maybe_line and maybe_line.strip():
-                            pending_interrupt = maybe_line.strip()
-                            session.bump_epoch()
-                            engine.request_interrupt()
-                            break
-                    except queue.Empty:
-                        await asyncio.sleep(0.015)
-                outcome = await gen_task
                 print()
 
-            pressure = evaluate_context_pressure(
-                engine.state.context_tokens,
-                max_tokens=cfg.inference.max_context_tokens,
-                trigger_tokens=cfg.inference.compaction_trigger_tokens,
-            )
-            print(
-                f"  [route={decision.outcome.value} {decision.latency_ms:.1f}ms | "
-                f"prefill={outcome.prefill_ms:.1f}ms | "
-                f"decode={outcome.decode_tps:.1f} tok/s | "
-                f"ctx={engine.state.context_tokens}/{cfg.inference.max_context_tokens} | "
-                f"mem={engine.backend.active_memory_mb:.1f}MB]"
-            )
-            if pressure.should_compact:
-                print("  [compaction] Context threshold reached — compacting...")
-                c_res = await engine.compact_context()
-                print(f"  [compaction] {c_res['before_tokens']} -> {c_res['after_tokens']} tok")
+            if turn_res.outcome is not None:
+                pressure = evaluate_context_pressure(
+                    orch.engine.state.context_tokens,
+                    max_tokens=cfg.inference.max_context_tokens,
+                    trigger_tokens=cfg.inference.compaction_trigger_tokens,
+                )
+                print(
+                    f"  [route={turn_res.decision.outcome.value} {turn_res.decision.latency_ms:.1f}ms | "
+                    f"prefill={turn_res.outcome.prefill_ms:.1f}ms | "
+                    f"decode={turn_res.outcome.decode_tps:.1f} tok/s | "
+                    f"ctx={orch.engine.state.context_tokens}/{cfg.inference.max_context_tokens} | "
+                    f"mem={orch.engine.backend.active_memory_mb:.1f}MB]"
+                )
+                if pressure.should_compact:
+                    print("  [compaction] Context threshold reached — compacting...")
+                    c_res = await orch.engine.compact_context()
+                    print(f"  [compaction] {c_res['before_tokens']} -> {c_res['after_tokens']} tok")
     finally:
-        engine.close()
+        await orch.shutdown()
 
     return 0
 

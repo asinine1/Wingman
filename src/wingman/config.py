@@ -69,6 +69,18 @@ class IpcConfig:
 
 
 @dataclass(slots=True)
+class McpServerConfig:
+    name: str
+    enabled: bool = True
+    transport: Literal["stdio", "http"] = "stdio"
+    command: str = ""
+    args: list[str] = field(default_factory=list)
+    url: str = ""
+    env: dict[str, str] = field(default_factory=dict)
+    timeout_seconds: float = 30.0
+
+
+@dataclass(slots=True)
 class WingmanPaths:
     home: Path
     config_file: Path
@@ -119,6 +131,8 @@ class WingmanConfig:
     audio: AudioConfig = field(default_factory=AudioConfig)
     quiet_hours: QuietHoursConfig = field(default_factory=QuietHoursConfig)
     ipc: IpcConfig = field(default_factory=IpcConfig)
+    mcp: dict[str, McpServerConfig] = field(default_factory=dict)
+    accounts: dict[str, list[str]] = field(default_factory=dict)
     paths: WingmanPaths = field(init=False)
 
     def __post_init__(self) -> None:
@@ -140,6 +154,11 @@ class WingmanConfig:
             with target_config.open("rb") as f:
                 raw = tomllib.load(f)
 
+        mcp_servers: dict[str, McpServerConfig] = {}
+        for name, server_raw in raw.get("mcp", {}).items():
+            if isinstance(server_raw, dict):
+                mcp_servers[name] = McpServerConfig(name=name, **server_raw)
+
         cfg = cls(
             session=SessionConfig(**raw.get("session", {})),
             inference=InferenceConfig(**raw.get("inference", {})),
@@ -147,6 +166,8 @@ class WingmanConfig:
             audio=AudioConfig(**raw.get("audio", {})),
             quiet_hours=QuietHoursConfig(**raw.get("quiet_hours", {})),
             ipc=IpcConfig(**raw.get("ipc", {})),
+            mcp=mcp_servers,
+            accounts={str(k): list(v) for k, v in raw.get("accounts", {}).items()},
         )
         cfg.paths = WingmanPaths.from_home(
             resolved_home,
