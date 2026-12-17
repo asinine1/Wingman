@@ -1,0 +1,41 @@
+# Wingman configuration (Flight Deck)
+# Copy to ~/Library/Application Support/Wingman/config.toml (or $WINGMAN_HOME/config.toml)
+
+[session]
+idle_unload_seconds = 600
+unload_on_goodbye = true
+compact_on_unload = true
+keep_task_supervisor_alive = true
+
+[inference]
+model_path = "LiquidAI/LFM3-1.7B"
+router_model = "convaiinnovations/laya"
+keep_model_resident = true
+keep_cache_resident = true
+generate_when_idle = false
+max_context_tokens = 32768
+compaction_trigger_tokens = 28000
+compaction_target_tokens = 5000
+warmup_batch_sizes = [1, 16, 64]
+injection_strategy = "strategy_a" # "strategy_a" | "strategy_b"
+temperature = 0.2
+max_generation_tokens = 1024
+
+[router]
+enabled = true
+confidence_threshold = 0.0
+deterministic_fast_path = true
+
+[audio]
+listen_during_session = true
+listen_during_dormancy = false
+prebuffer_seconds = 1.0
+speech_rate = 1.0
+
+[quiet_hours]
+enabled = false
+start = "22:30"
+end = "07:30"
+
+[ipc]
+socket_name = "wingman.sock"

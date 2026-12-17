@@ -1,0 +1,155 @@
+"""Configuration and $WINGMAN_HOME path management."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
+
+
+def default_wingman_home() -> Path:
+    """Return $WINGMAN_HOME or ~/Library/Application Support/Wingman."""
+    env_home = os.environ.get("WINGMAN_HOME")
+    if env_home:
+        return Path(env_home).expanduser().resolve()
+    return (Path.home() / "Library" / "Application Support" / "Wingman").resolve()
+
+
+@dataclass(slots=True)
+class SessionConfig:
+    idle_unload_seconds: int = 600
+    unload_on_goodbye: bool = True
+    compact_on_unload: bool = True
+    keep_task_supervisor_alive: bool = True
+
+
+@dataclass(slots=True)
+class InferenceConfig:
+    model_path: str = "LiquidAI/LFM3-1.7B"
+    router_model: str = "convaiinnovations/laya"
+    keep_model_resident: bool = True
+    keep_cache_resident: bool = True
+    generate_when_idle: bool = False
+    max_context_tokens: int = 32768
+    compaction_trigger_tokens: int = 28000
+    compaction_target_tokens: int = 5000
+    warmup_batch_sizes: list[int] = field(default_factory=lambda: [1, 16, 64])
+    injection_strategy: Literal["strategy_a", "strategy_b"] = "strategy_a"
+    temperature: float = 0.2
+    max_generation_tokens: int = 1024
+
+
+@dataclass(slots=True)
+class RouterConfig:
+    enabled: bool = True
+    confidence_threshold: float = 0.0
+    deterministic_fast_path: bool = True
+
+
+@dataclass(slots=True)
+class AudioConfig:
+    listen_during_session: bool = True
+    listen_during_dormancy: bool = False
+    prebuffer_seconds: float = 1.0
+    speech_rate: float = 1.0
+
+
+@dataclass(slots=True)
+class QuietHoursConfig:
+    enabled: bool = False
+    start: str = "22:30"
+    end: str = "07:30"
+
+
+@dataclass(slots=True)
+class IpcConfig:
+    socket_name: str = "wingman.sock"
+
+
+@dataclass(slots=True)
+class WingmanPaths:
+    home: Path
+    config_file: Path
+    run_dir: Path
+    socket_path: Path
+    cache_dir: Path
+    memory_dir: Path
+    tasks_dir: Path
+    autopilot_dir: Path
+    blackbox_dir: Path
+    skills_dir: Path
+
+    @classmethod
+    def from_home(cls, home: Path, socket_name: str = "wingman.sock") -> WingmanPaths:
+        return cls(
+            home=home,
+            config_file=home / "config.toml",
+            run_dir=home / "run",
+            socket_path=home / "run" / socket_name,
+            cache_dir=home / "cache",
+            memory_dir=home / "memory",
+            tasks_dir=home / "tasks",
+            autopilot_dir=home / "autopilot",
+            blackbox_dir=home / "blackbox",
+            skills_dir=home / "skills",
+        )
+
+    def ensure_directories(self) -> None:
+        for directory in (
+            self.home,
+            self.run_dir,
+            self.cache_dir,
+            self.memory_dir,
+            self.memory_dir / "projects",
+            self.tasks_dir,
+            self.autopilot_dir,
+            self.blackbox_dir,
+            self.skills_dir,
+        ):
+            directory.mkdir(parents=True, exist_ok=True)
+
+
+@dataclass(slots=True)
+class WingmanConfig:
+    session: SessionConfig = field(default_factory=SessionConfig)
+    inference: InferenceConfig = field(default_factory=InferenceConfig)
+    router: RouterConfig = field(default_factory=RouterConfig)
+    audio: AudioConfig = field(default_factory=AudioConfig)
+    quiet_hours: QuietHoursConfig = field(default_factory=QuietHoursConfig)
+    ipc: IpcConfig = field(default_factory=IpcConfig)
+    paths: WingmanPaths = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.paths = WingmanPaths.from_home(
+            default_wingman_home(),
+            socket_name=self.ipc.socket_name,
+        )
+
+    @classmethod
+    def load(
+        cls,
+        config_path: Path | None = None,
+        home: Path | None = None,
+    ) -> WingmanConfig:
+        resolved_home = (home or default_wingman_home()).expanduser().resolve()
+        target_config = config_path or (resolved_home / "config.toml")
+        raw: dict = {}
+        if target_config.exists():
+            with target_config.open("rb") as f:
+                raw = tomllib.load(f)
+
+        cfg = cls(
+            session=SessionConfig(**raw.get("session", {})),
+            inference=InferenceConfig(**raw.get("inference", {})),
+            router=RouterConfig(**raw.get("router", {})),
+            audio=AudioConfig(**raw.get("audio", {})),
+            quiet_hours=QuietHoursConfig(**raw.get("quiet_hours", {})),
+            ipc=IpcConfig(**raw.get("ipc", {})),
+        )
+        cfg.paths = WingmanPaths.from_home(
+            resolved_home,
+            socket_name=cfg.ipc.socket_name,
+        )
+        return cfg

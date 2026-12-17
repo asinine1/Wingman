@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "wingman"
+version = "0.1.0"
+description = "Local-first, full-duplex personal intelligence runtime for macOS Apple Silicon"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "laya-mlx>=0.1.0",
+    "mlx-vlm>=0.8.5",
+]
+
+[project.optional-dependencies]
+audio = [
+    "parakeet-mlx",
+    "mlx-audio",
+    "onnxruntime",
+    "sounddevice",
+]
+macos = [
+    "pyobjc-framework-ApplicationServices",
+    "pyobjc-framework-Quartz",
+    "pyobjc-framework-Vision",
+]
+
+[project.scripts]
+wingman = "wingman.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/wingman"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
