@@ -1,0 +1,43 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+*.swp
+*~
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+
+# Swift / Xcode
+.build/
+.swiftpm/
+DerivedData/
+*.xcuserstate
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+
+# Secrets & local config
+.env
+.env.*
+*.pem
+*.key
+config.local.toml
+
+# Runtime-generated state, memory, task reports, and logs
+memory/*.md
+memory/*.json
+memory/*.db*
+memory/projects/
+tasks/
+logs/
+*.sqlite*
