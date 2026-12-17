@@ -159,6 +159,15 @@ class HangarRegistry:
         return "\n".join(lines)
 
     def _load_entrypoint(self, skill_name: str, entry_path: Path) -> None:
+        if (entry_path.parent / "__init__.py").exists() and entry_path.parent.parent.name == "skills":
+            module = __import__(
+                f"wingman.skills.{skill_name}.{entry_path.stem}",
+                fromlist=["register"],
+            )
+            if hasattr(module, "register"):
+                module.register(self)
+            return
+
         mod_name = f"wingman_skill_{skill_name}_{abs(hash(entry_path))}"
         spec = importlib.util.spec_from_file_location(mod_name, entry_path)
         if spec is None or spec.loader is None:

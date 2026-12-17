@@ -1,0 +1,23 @@
+{
+  "name": "interface",
+  "description": "Delegate complex coding or research tasks to Fleet agents (Claude Code, Codex, Antigravity) and steer or summarize results.",
+  "version": "0.1.0",
+  "activation_hints": [
+    "have Codex",
+    "tell Codex",
+    "ask Claude",
+    "have Claude",
+    "tell Antigravity",
+    "delegate",
+    "also tell it",
+    "task status",
+    "full report"
+  ],
+  "permissions": [
+    "agent.submit",
+    "agent.steer",
+    "agent.status"
+  ],
+  "dependencies": [],
+  "entrypoint": "skill.py"
+}

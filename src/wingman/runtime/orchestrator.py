@@ -16,6 +16,7 @@ from wingman.memory.store import MemoryStore
 from wingman.runtime.bus import EventBus
 from wingman.runtime.events import Event, EventType, Priority
 from wingman.runtime.session import Session
+from wingman.runtime.supervisor import AutopilotSupervisor
 from wingman.skills.core_tools import register_core_tools
 from wingman.tools.base import AccountRegistry, ConfirmCallback, ExecutionContext
 from wingman.tools.executor import ActionExecutor
@@ -56,6 +57,7 @@ class TurnOrchestrator:
         policy: PermissionPolicy | None = None,
         confirm_callback: ConfirmCallback | None = None,
         mcp_manager: McpClientManager | None = None,
+        autopilot: AutopilotSupervisor | None = None,
     ) -> None:
         self.config = config
         self.config.paths.ensure_directories()
@@ -65,6 +67,14 @@ class TurnOrchestrator:
         self.blackbox = BlackBoxLogger.from_paths(config.paths)
         self.keychain = keychain or KeychainStore()
         self.accounts = AccountRegistry(accounts=dict(config.accounts))
+        self.autopilot = autopilot or AutopilotSupervisor(
+            paths=config.paths,
+            memory=self.memory,
+            blackbox=self.blackbox,
+            bus=self.bus,
+            session=self.session,
+            quiet_hours=config.quiet_hours,
+        )
 
         self.registry = HangarRegistry()
         self.mcp = mcp_manager or McpClientManager(config.paths, config.mcp)
@@ -92,16 +102,18 @@ class TurnOrchestrator:
 
     async def startup(self) -> dict[str, Any]:
         self.session.activate()
+        reconciled = self.autopilot.reconcile_on_boot()
         router_ms = self.router.load() if self.router.enabled else 0.0
         warm = await self.engine.warmup(
             self.build_system_prompt(),
             tools=self.registry.core_tool_schemas(),
         )
-        return {"router_ms": router_ms, **warm}
+        return {"router_ms": router_ms, "reconciled_tasks": reconciled, **warm}
 
     async def shutdown(self) -> None:
         self.session.enter_dormant()
         await self.executor.handle_p0_halt()
+        await self.autopilot.shutdown()
         await self.mcp.close_all()
         await self.engine.unload()
         self.router.unload()
@@ -117,6 +129,7 @@ class TurnOrchestrator:
             keychain=self.keychain,
             accounts=self.accounts,
             bus=self.bus,
+            autopilot=self.autopilot,
             confirm_callback=self.confirm_callback,
         )
 

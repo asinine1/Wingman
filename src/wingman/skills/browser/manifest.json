@@ -1,0 +1,20 @@
+{
+  "name": "browser",
+  "description": "Observe pages with compact element refs and navigate, click, type, scroll, or switch tabs.",
+  "version": "0.1.0",
+  "activation_hints": [
+    "classroom",
+    "browser",
+    "webpage",
+    "overleaf",
+    "tab",
+    "scroll",
+    "click"
+  ],
+  "permissions": [
+    "browser.read",
+    "browser.act"
+  ],
+  "dependencies": [],
+  "entrypoint": "skill.py"
+}

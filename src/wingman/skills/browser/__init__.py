@@ -1,0 +1,1 @@
+"""Browser skill package."""

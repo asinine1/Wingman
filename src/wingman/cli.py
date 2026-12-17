@@ -79,12 +79,14 @@ async def _run_chat(args: argparse.Namespace) -> int:
         f"base={int(warm['base_tokens'])} tok, mem={warm['active_memory_mb']:.1f} MB)"
     )
     print(
-        "Commands: /think <msg>, /direct <msg>, /hangar, /memory, /blackbox, "
+        "Commands: /think <msg>, /direct <msg>, /hangar, /fleet, /tasks, /memory, /blackbox, "
         "/compact, /stats, /bye.\nType while streaming to interrupt.\n"
     )
 
     try:
         while True:
+            for b in orch.autopilot.drain_briefings():
+                print(f"[Autopilot:{b.task_id} {b.agent} {b.status}] {b.summary}")
             sys.stdout.write("you> ")
             sys.stdout.flush()
             user_line = await read_next_line()
@@ -102,6 +104,22 @@ async def _run_chat(args: argparse.Namespace) -> int:
                 for sk in orch.registry.list_skills():
                     status = "active" if sk.activated else ("enabled" if sk.manifest.enabled else "disabled")
                     print(f"  [{status}] {sk.manifest.name}: {sk.manifest.description} (tools={sk.tool_names})")
+                continue
+
+            if text == "/fleet":
+                for ad in orch.autopilot.list_adapters():
+                    print(
+                        f"  agent={ad['id']:12s} available={ad['available']} "
+                        f"steer={ad['supports_steer']} cancel={ad['supports_cancel']}"
+                    )
+                continue
+
+            if text == "/tasks":
+                tasks = orch.autopilot.list_tasks()
+                if not tasks:
+                    print("  [Autopilot] No delegated tasks.")
+                for tid, info in sorted(tasks.items()):
+                    print(f"  [{tid}] {info.get('agent')} status={info.get('status')}: {info.get('summary')}")
                 continue
 
             if text == "/memory":

@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from wingman.memory.store import MemoryStore
     from wingman.runtime.bus import EventBus
     from wingman.runtime.session import Session
+    from wingman.runtime.supervisor import AutopilotSupervisor
 
 
 class ActionTier(IntEnum):
@@ -69,6 +70,7 @@ class ExecutionContext:
     keychain: KeychainStore
     accounts: AccountRegistry
     bus: EventBus | None = None
+    autopilot: AutopilotSupervisor | None = None
     confirm_callback: ConfirmCallback | None = None
     env_rev: int = 0
     turn_tainted: bool = False
