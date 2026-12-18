@@ -133,16 +133,23 @@ final class FloatingCabinWindowController {
     private var panel: KeyableFloatingPanel?
     let layoutState = PillLayoutState()
 
-    private let compactHorizontalSize = NSSize(width: 176, height: 54)
-    private let expandedHorizontalSize = NSSize(width: 580, height: 78)
-    private let compactVerticalSize = NSSize(width: 56, height: 148)
-    private let expandedVerticalSize = NSSize(width: 74, height: 356)
+    private let compactHorizontalSize = NSSize(width: 176, height: 58)
+    private let expandedHorizontalSize = NSSize(width: 580, height: 58)
+    private let confirmationExtraHeight: CGFloat = 54
+    private let compactVerticalSize = NSSize(width: 72, height: 148)
+    private let expandedVerticalSize = NSSize(width: 72, height: 356)
     private let edgeMargin: CGFloat = 22
 
     func show(store: WingmanStore, onOpenControlCenter: @escaping () -> Void) {
         store.pillVisible = true
         if let existing = panel {
-            snap(window: existing, to: layoutState.edge, expanded: effectiveExpanded(store: store), animate: false)
+            snap(
+                window: existing,
+                to: layoutState.edge,
+                expanded: effectiveExpanded(store: store),
+                hasConfirmation: store.pendingConfirmation != nil,
+                animate: false
+            )
             existing.orderFrontRegardless()
             return
         }
@@ -156,7 +163,7 @@ final class FloatingCabinWindowController {
             },
             onLayoutExpansionChanged: { [weak self] expanded in
                 guard let self, let p = self.panel else { return }
-                self.snap(window: p, to: self.layoutState.edge, expanded: expanded, animate: true)
+                self.snap(window: p, to: self.layoutState.edge, expanded: expanded, hasConfirmation: store.pendingConfirmation != nil, animate: true)
             },
             onDragEnded: { [weak self] window in
                 self?.snapToNearestEdge(window: window, store: store)
@@ -167,8 +174,13 @@ final class FloatingCabinWindowController {
             onOpenControlCenter: onOpenControlCenter
         )
         let hosting = NSHostingController(rootView: content)
+        hosting.sizingOptions = []
         let initialExpanded = effectiveExpanded(store: store)
-        let initialSize = targetSize(for: layoutState.edge, expanded: initialExpanded)
+        let initialSize = targetSize(
+            for: layoutState.edge,
+            expanded: initialExpanded,
+            hasConfirmation: store.pendingConfirmation != nil
+        )
         let p = KeyableFloatingPanel(
             contentRect: NSRect(origin: .zero, size: initialSize),
             styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
@@ -185,7 +197,13 @@ final class FloatingCabinWindowController {
         p.contentViewController = hosting
 
         self.panel = p
-        snap(window: p, to: layoutState.edge, expanded: initialExpanded, animate: false)
+        snap(
+            window: p,
+            to: layoutState.edge,
+            expanded: initialExpanded,
+            hasConfirmation: store.pendingConfirmation != nil,
+            animate: false
+        )
         p.orderFrontRegardless()
     }
 
@@ -217,7 +235,13 @@ final class FloatingCabinWindowController {
     private func setExpanded(_ expanded: Bool, store: WingmanStore, focusPanel: Bool) {
         layoutState.isExpanded = expanded
         if let p = panel {
-            snap(window: p, to: layoutState.edge, expanded: expanded || effectiveExpanded(store: store), animate: true)
+            snap(
+                window: p,
+                to: layoutState.edge,
+                expanded: expanded || effectiveExpanded(store: store),
+                hasConfirmation: store.pendingConfirmation != nil,
+                animate: true
+            )
             if focusPanel {
                 p.makeKeyAndOrderFront(nil)
             }
@@ -234,11 +258,15 @@ final class FloatingCabinWindowController {
             || !store.inputText.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
-    private func targetSize(for edge: PillDockEdge, expanded: Bool) -> NSSize {
+    private func targetSize(for edge: PillDockEdge, expanded: Bool, hasConfirmation: Bool) -> NSSize {
         if edge.isVertical {
             return expanded ? expandedVerticalSize : compactVerticalSize
         }
-        return expanded ? expandedHorizontalSize : compactHorizontalSize
+        var sz = expanded ? expandedHorizontalSize : compactHorizontalSize
+        if expanded && hasConfirmation {
+            sz.height += confirmationExtraHeight
+        }
+        return sz
     }
 
     private func snapToNearestEdge(window: NSWindow, store: WingmanStore) {
@@ -257,14 +285,20 @@ final class FloatingCabinWindowController {
         if !nearest.isVertical {
             layoutState.showQuickInput = false
         }
-        snap(window: window, to: nearest, expanded: effectiveExpanded(store: store), animate: true)
+        snap(
+            window: window,
+            to: nearest,
+            expanded: effectiveExpanded(store: store),
+            hasConfirmation: store.pendingConfirmation != nil,
+            animate: true
+        )
     }
 
-    private func snap(window: NSWindow, to edge: PillDockEdge, expanded: Bool, animate: Bool) {
+    private func snap(window: NSWindow, to edge: PillDockEdge, expanded: Bool, hasConfirmation: Bool, animate: Bool) {
         let screen = window.screen ?? NSScreen.main
         guard let visible = screen?.visibleFrame else { return }
 
-        let size = targetSize(for: edge, expanded: expanded)
+        let size = targetSize(for: edge, expanded: expanded, hasConfirmation: hasConfirmation)
         let origin: NSPoint
         switch edge {
         case .bottom:
@@ -337,6 +371,14 @@ struct FloatingCabinPillView: View {
         .onChange(of: shouldShowExpanded) { _, expanded in
             onLayoutExpansionChanged(expanded)
         }
+        .onChange(of: store.pendingConfirmation != nil) { _, _ in
+            onLayoutExpansionChanged(shouldShowExpanded)
+        }
+        .frame(
+            maxWidth: .infinity,
+            maxHeight: .infinity,
+            alignment: layout.edge == .top ? .top : (layout.edge == .bottom ? .bottom : .center)
+        )
         .padding(6)
     }
 
@@ -381,7 +423,7 @@ struct FloatingCabinPillView: View {
             micButton
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .frame(height: 46)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(
             Capsule().strokeBorder(.white.opacity(layout.isHovered ? 0.34 : 0.14), lineWidth: 1)
@@ -453,7 +495,7 @@ struct FloatingCabinPillView: View {
                 dismissButton
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .frame(height: 46)
             .background(.ultraThinMaterial, in: Capsule())
             .overlay(
                 Capsule().strokeBorder(.white.opacity(0.24), lineWidth: 1)
