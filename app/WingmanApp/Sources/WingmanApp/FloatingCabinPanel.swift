@@ -314,8 +314,8 @@ final class FloatingCabinWindowController {
         let targetFrame = NSRect(origin: origin, size: size)
         if animate {
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.24
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                ctx.duration = expanded ? 0.22 : 0.14
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 window.animator().setFrame(targetFrame, display: true)
             }
         } else {
@@ -339,7 +339,7 @@ struct FloatingCabinPillView: View {
 
     // Aligned with macOS spring-loading hover delay (`com.apple.springing.delay` = 0.5s).
     private let hoverExpandDelayMs: UInt64 = 550
-    private let hoverCollapseGraceMs: UInt64 = 380
+    private let hoverCollapseGraceMs: UInt64 = 60
 
     private var shouldShowExpanded: Bool {
         layout.isExpanded
@@ -360,7 +360,7 @@ struct FloatingCabinPillView: View {
             }
         }
         .scaleEffect(layout.isHovered && !shouldShowExpanded ? 1.03 : 1.0)
-        .animation(.spring(response: 0.28, dampingFraction: 0.82), value: shouldShowExpanded)
+        .animation(.spring(response: shouldShowExpanded ? 0.26 : 0.16, dampingFraction: 0.86), value: shouldShowExpanded)
         .animation(.easeOut(duration: 0.16), value: layout.isHovered)
         .onHover { hovering in
             handleHoverChange(hovering)
