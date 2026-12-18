@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from wingman.tools.permissions import SAFE_MID_UTTERANCE_TOOLS, is_safe_mid_utterance_tool
+
 # Conjunction/clause boundaries where a complete leading command can execute immediately.
 _CLAUSE_SPLIT_RE = re.compile(
     r"\s*(?:[;!?]|\.(?=\s)|\band\s+then\b|\bthen\b|\band\b)\s*",
@@ -37,32 +39,6 @@ _INCOMPLETE_TRAILING_WORDS: frozenset[str] = frozenset(
         "your",
     }
 )
-
-# Only reversible, non-destructive, unambiguous tools may run before SPEECH_END.
-SAFE_MID_UTTERANCE_TOOLS: frozenset[str] = frozenset(
-    {
-        "activate_skill",
-        "open_app",
-        "open_url",
-        "browser_observe",
-        "browser_navigate",
-        "browser_scroll",
-        "browser_tabs",
-        "browser_switch_tab",
-        "computer_observe",
-        "computer_scroll",
-        "computer_ocr",
-        "start_scroll",
-        "stop_scroll",
-        "get_current_time",
-        "memory_recall",
-        "task_status",
-    }
-)
-
-
-def is_safe_mid_utterance_tool(tool_name: str) -> bool:
-    return tool_name in SAFE_MID_UTTERANCE_TOOLS
 
 
 @dataclass(frozen=True, slots=True)

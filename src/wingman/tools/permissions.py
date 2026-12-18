@@ -19,6 +19,32 @@ CONSEQUENTIAL_PERMISSIONS: frozenset[str] = frozenset(
     }
 )
 
+# Only reversible, non-destructive, unambiguous tools may run mid-utterance before SPEECH_END.
+SAFE_MID_UTTERANCE_TOOLS: frozenset[str] = frozenset(
+    {
+        "activate_skill",
+        "open_app",
+        "open_url",
+        "browser_observe",
+        "browser_navigate",
+        "browser_scroll",
+        "browser_tabs",
+        "browser_switch_tab",
+        "computer_observe",
+        "computer_scroll",
+        "computer_ocr",
+        "start_scroll",
+        "stop_scroll",
+        "get_current_time",
+        "memory_recall",
+        "task_status",
+    }
+)
+
+
+def is_safe_mid_utterance_tool(tool_name: str) -> bool:
+    return tool_name in SAFE_MID_UTTERANCE_TOOLS
+
 
 class PermissionDecision(StrEnum):
     ALLOW = "allow"

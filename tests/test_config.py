@@ -1,3 +1,5 @@
+import subprocess
+import sys
 from pathlib import Path
 
 from wingman.config import WingmanConfig
@@ -23,3 +25,14 @@ def test_config_loads_toml_overrides(tmp_path: Path) -> None:
     assert cfg.session.idle_unload_seconds == 120
     assert cfg.inference.max_context_tokens == 16384
     assert cfg.inference.injection_strategy == "strategy_b"
+
+
+def test_clean_cold_imports_have_no_cycles() -> None:
+    for mod in ("wingman.cli", "wingman.runtime.daemon", "wingman.audio.voice_loop"):
+        proc = subprocess.run(
+            [sys.executable, "-c", f"import {mod}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"Failed cold import {mod}: {proc.stderr}"

@@ -9,11 +9,10 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from wingman.audio.chunker import is_safe_mid_utterance_tool
 from wingman.runtime.events import Event, EventType, Priority
 
 from .base import ExecutionContext, Tool, ToolResult
-from .permissions import PermissionDecision, PermissionPolicy
+from .permissions import PermissionDecision, PermissionPolicy, is_safe_mid_utterance_tool
 from .registry import HangarRegistry
 
 _JSON_TYPE_MAP: dict[str, tuple[type, ...]] = {

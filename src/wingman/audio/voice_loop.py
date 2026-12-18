@@ -6,14 +6,17 @@ import asyncio
 import contextlib
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from wingman.config import AudioConfig
 from wingman.inference.engine import StreamDelta
 from wingman.runtime.events import Event, EventType, Priority
-from wingman.runtime.orchestrator import TurnOrchestrator, TurnResult
 from wingman.runtime.session import is_goodbye_utterance
+
+if TYPE_CHECKING:
+    from wingman.runtime.orchestrator import TurnOrchestrator, TurnResult
 
 from .capture import AudioCaptureSource, RingAudioBuffer, SoundDeviceCapture
 from .chunker import ActionableChunk, ActionableChunker, is_safe_mid_utterance_tool
