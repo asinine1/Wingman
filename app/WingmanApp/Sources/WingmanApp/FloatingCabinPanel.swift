@@ -1,10 +1,16 @@
 import AppKit
 import SwiftUI
 
+/// Borderless NSPanel that can accept keyboard input when clicked or focused via hotkey.
+private final class KeyableFloatingPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
 /// Skydive-inspired floating Cabin companion pill (non-activating NSPanel across Spaces).
 @MainActor
 final class FloatingCabinWindowController {
-    private var panel: NSPanel?
+    private var panel: KeyableFloatingPanel?
 
     func show(store: WingmanStore, onOpenControlCenter: @escaping () -> Void) {
         if let existing = panel {
@@ -12,9 +18,15 @@ final class FloatingCabinWindowController {
             return
         }
 
-        let content = FloatingCabinPillView(store: store, onOpenControlCenter: onOpenControlCenter)
+        let content = FloatingCabinPillView(
+            store: store,
+            onRequestFocus: { [weak self] in
+                self?.panel?.makeKeyAndOrderFront(nil)
+            },
+            onOpenControlCenter: onOpenControlCenter
+        )
         let hosting = NSHostingController(rootView: content)
-        let p = NSPanel(
+        let p = KeyableFloatingPanel(
             contentRect: NSRect(x: 0, y: 0, width: 540, height: 68),
             styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
             backing: .buffered,
@@ -23,6 +35,7 @@ final class FloatingCabinWindowController {
         p.level = .floating
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.isMovableByWindowBackground = true
+        p.becomesKeyOnlyIfNeeded = true
         p.backgroundColor = .clear
         p.isOpaque = false
         p.hasShadow = true
@@ -54,7 +67,9 @@ final class FloatingCabinWindowController {
 
 struct FloatingCabinPillView: View {
     @Bindable var store: WingmanStore
+    let onRequestFocus: () -> Void
     let onOpenControlCenter: () -> Void
+    @FocusState private var isInputFocused: Bool
 
     var body: some View {
         VStack(spacing: 8) {
@@ -88,7 +103,12 @@ struct FloatingCabinPillView: View {
                     TextField("Ask Wingman…", text: $store.inputText)
                         .textFieldStyle(.plain)
                         .font(.system(size: 14))
+                        .focused($isInputFocused)
                         .onSubmit { store.sendInput() }
+                        .onTapGesture {
+                            onRequestFocus()
+                            isInputFocused = true
+                        }
 
                     if !store.activeAction.isEmpty || !store.streamingReply.isEmpty {
                         Text(!store.streamingReply.isEmpty ? store.streamingReply : store.activeAction)

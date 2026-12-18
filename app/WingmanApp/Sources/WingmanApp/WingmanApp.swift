@@ -48,6 +48,10 @@ final class WingmanAppDelegate: NSObject, NSApplicationDelegate {
     private var hotKeyRef: EventHotKeyRef?
     private weak var store: WingmanStore?
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+    }
+
     func configure(store: WingmanStore) {
         guard self.store == nil else { return }
         self.store = store
