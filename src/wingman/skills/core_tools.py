@@ -123,9 +123,11 @@ def register_core_tools(
         )
     )
 
-    if mcp_manager is not None and mcp_manager.servers:
+    if mcp_manager is not None:
         async def _mcp_connect(args: dict[str, Any], _ctx: ExecutionContext) -> ToolResult:
             srv = str(args["server_name"]).strip()
+            if not mcp_manager.servers:
+                return ToolResult(ok=False, summary="No MCP servers are configured yet in Fleet.")
             try:
                 descriptors = await mcp_manager.discover_tools(srv, refresh=bool(args.get("refresh", False)))
             except Exception as exc:
@@ -159,6 +161,6 @@ def register_core_tools(
                 handler=_mcp_connect,
                 tier=ActionTier.MCP,
                 skill_name="core",
-                defer_loading=False,
+                defer_loading=not bool(mcp_manager.servers),
             )
         )

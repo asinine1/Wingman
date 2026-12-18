@@ -181,3 +181,55 @@ class WingmanConfig:
             socket_name=cfg.ipc.socket_name,
         )
         return cfg
+
+    def save(self, config_path: Path | None = None) -> Path:
+        """Persist user-editable Flight Deck, Fleet MCP, and Account settings to TOML."""
+        target = config_path or self.paths.config_file
+        target.parent.mkdir(parents=True, exist_ok=True)
+        lines = [
+            "[session]",
+            f"idle_unload_seconds = {self.session.idle_unload_seconds}",
+            f"unload_on_goodbye = {str(self.session.unload_on_goodbye).lower()}",
+            f"compact_on_unload = {str(self.session.compact_on_unload).lower()}",
+            f"keep_task_supervisor_alive = {str(self.session.keep_task_supervisor_alive).lower()}",
+            "",
+            "[inference]",
+            f'model_path = "{_toml_escape(self.inference.model_path)}"',
+            f'router_model = "{_toml_escape(self.inference.router_model)}"',
+            f"max_context_tokens = {self.inference.max_context_tokens}",
+            f'injection_strategy = "{_toml_escape(self.inference.injection_strategy)}"',
+            "",
+            "[router]",
+            f"enabled = {str(self.router.enabled).lower()}",
+            "",
+            "[quiet_hours]",
+            f"enabled = {str(self.quiet_hours.enabled).lower()}",
+            f'start = "{_toml_escape(self.quiet_hours.start)}"',
+            f'end = "{_toml_escape(self.quiet_hours.end)}"',
+        ]
+        if self.accounts:
+            lines.append("")
+            lines.append("[accounts]")
+            for provider, labels in sorted(self.accounts.items()):
+                quoted = ", ".join(f'"{_toml_escape(x)}"' for x in labels)
+                lines.append(f"{provider} = [{quoted}]")
+
+        for name, srv in sorted(self.mcp.items()):
+            lines.append("")
+            lines.append(f"[mcp.{name}]")
+            lines.append(f"enabled = {str(srv.enabled).lower()}")
+            lines.append(f'transport = "{_toml_escape(srv.transport)}"')
+            if srv.command:
+                lines.append(f'command = "{_toml_escape(srv.command)}"')
+            if srv.args:
+                quoted_args = ", ".join(f'"{_toml_escape(a)}"' for a in srv.args)
+                lines.append(f"args = [{quoted_args}]")
+            if srv.url:
+                lines.append(f'url = "{_toml_escape(srv.url)}"')
+
+        target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return target
+
+
+def _toml_escape(val: str) -> str:
+    return val.replace("\\", "\\\\").replace('"', '\\"')

@@ -47,6 +47,18 @@ struct SkillItem: Identifiable, Sendable {
     let trustLevel: String
     let permissions: [String]
     let tools: [String]
+    let sourceDir: String
+}
+
+struct McpServerItem: Identifiable, Sendable {
+    var id: String { name }
+    let name: String
+    let transport: String
+    let command: String
+    let args: [String]
+    let url: String
+    let enabled: Bool
+    let cachedTools: Int
 }
 
 struct FleetAdapterItem: Identifiable, Sendable {
@@ -94,6 +106,8 @@ final class WingmanStore {
     var modelLoaded = false
     var routerLoaded = false
     var isStreaming = false
+    var voiceActive = false
+    var voicePartial = ""
     var activeAction = ""
     var statusError = ""
 
@@ -105,8 +119,12 @@ final class WingmanStore {
     var pendingConfirmation: PendingConfirmation?
 
     var skills: [SkillItem] = []
+    var userSkillsDir = ""
+    var builtinSkillsDir = ""
     var adapters: [FleetAdapterItem] = []
     var accounts: [String: [String]] = [:]
+    var composioConnected = false
+    var mcpServers: [McpServerItem] = []
     var tasks: [AutopilotTaskItem] = []
     var blackBoxTurns: [BlackBoxTurnItem] = []
     var blackBoxTools: [BlackBoxToolItem] = []
@@ -232,10 +250,127 @@ final class WingmanStore {
         }
     }
 
+    func toggleVoice() {
+        let targetMethod = voiceActive ? "cabin.voice_stop" : "cabin.voice_start"
+        Task {
+            do {
+                let res = try await client.call(method: targetMethod)
+                applySnapshot(res)
+                if !voiceActive { voicePartial = "" }
+            } catch {
+                statusError = error.localizedDescription
+            }
+        }
+    }
+
     func toggleSkill(name: String, enabled: Bool) {
         Task {
             _ = try? await client.call(method: "hangar.toggle", params: ["name": name, "enabled": enabled])
             await refreshHangar()
+        }
+    }
+
+    func installSkillFromPath(_ path: String) {
+        Task {
+            do {
+                _ = try await client.call(method: "hangar.install", params: ["source_path": path])
+                await refreshHangar()
+            } catch {
+                statusError = error.localizedDescription
+            }
+        }
+    }
+
+    func createSkill(name: String, description: String) {
+        Task {
+            do {
+                _ = try await client.call(method: "hangar.install", params: ["name": name, "description": description])
+                await refreshHangar()
+            } catch {
+                statusError = error.localizedDescription
+            }
+        }
+    }
+
+    func addMcpServer(name: String, transport: String, command: String, argsText: String, url: String) {
+        let args = argsText.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        Task {
+            do {
+                let res = try await client.call(
+                    method: "fleet.add_mcp",
+                    params: [
+                        "name": name,
+                        "transport": transport,
+                        "command": command,
+                        "args": args,
+                        "url": url,
+                        "connect_now": true,
+                    ]
+                )
+                if let w = res["warning"] as? String, !w.isEmpty {
+                    statusError = "Saved \(name), connect warning: \(w)"
+                } else {
+                    statusError = ""
+                }
+                await refreshFleet()
+                await refreshHangar()
+            } catch {
+                statusError = error.localizedDescription
+            }
+        }
+    }
+
+    func removeMcpServer(name: String) {
+        Task {
+            _ = try? await client.call(method: "fleet.remove_mcp", params: ["name": name])
+            await refreshFleet()
+            await refreshHangar()
+        }
+    }
+
+    func connectMcpServer(name: String) {
+        Task {
+            do {
+                _ = try await client.call(method: "fleet.connect_mcp", params: ["name": name])
+                statusError = ""
+                await refreshFleet()
+                await refreshHangar()
+            } catch {
+                statusError = error.localizedDescription
+            }
+        }
+    }
+
+    func connectComposio(apiKey: String, provider: String, accountLabel: String) {
+        Task {
+            do {
+                _ = try await client.call(
+                    method: "fleet.connect_composio",
+                    params: ["api_key": apiKey, "provider": provider, "account_label": accountLabel]
+                )
+                statusError = ""
+                await refreshFleet()
+            } catch {
+                statusError = error.localizedDescription
+            }
+        }
+    }
+
+    func addAccount(provider: String, label: String) {
+        Task {
+            do {
+                _ = try await client.call(method: "fleet.add_account", params: ["provider": provider, "label": label])
+                await refreshFleet()
+            } catch {
+                statusError = error.localizedDescription
+            }
+        }
+    }
+
+    func removeAccount(provider: String, label: String) {
+        Task {
+            _ = try? await client.call(method: "fleet.remove_account", params: ["provider": provider, "label": label])
+            await refreshFleet()
         }
     }
 
@@ -278,6 +413,8 @@ final class WingmanStore {
     func refreshHangar() async {
         guard let res = try? await client.call(method: "hangar.list"),
               let raw = res["skills"] as? [[String: Any]] else { return }
+        userSkillsDir = (res["user_skills_dir"] as? String) ?? userSkillsDir
+        builtinSkillsDir = (res["builtin_skills_dir"] as? String) ?? builtinSkillsDir
         skills = raw.map { item in
             SkillItem(
                 name: (item["name"] as? String) ?? "",
@@ -286,7 +423,8 @@ final class WingmanStore {
                 activated: (item["activated"] as? Bool) ?? false,
                 trustLevel: (item["trust_level"] as? String) ?? "builtin",
                 permissions: (item["permissions"] as? [String]) ?? [],
-                tools: (item["tools"] as? [String]) ?? []
+                tools: (item["tools"] as? [String]) ?? [],
+                sourceDir: (item["source_dir"] as? String) ?? ""
             )
         }
     }
@@ -304,6 +442,20 @@ final class WingmanStore {
             }
         }
         accounts = (res["accounts"] as? [String: [String]]) ?? [:]
+        composioConnected = (res["composio_connected"] as? Bool) ?? false
+        if let rawMcp = res["mcp_servers"] as? [[String: Any]] {
+            mcpServers = rawMcp.map {
+                McpServerItem(
+                    name: ($0["name"] as? String) ?? "",
+                    transport: ($0["transport"] as? String) ?? "stdio",
+                    command: ($0["command"] as? String) ?? "",
+                    args: ($0["args"] as? [String]) ?? [],
+                    url: ($0["url"] as? String) ?? "",
+                    enabled: ($0["enabled"] as? Bool) ?? true,
+                    cachedTools: ($0["cached_tools"] as? Int) ?? 0
+                )
+            }
+        }
     }
 
     func refreshAutopilot() async {
@@ -366,6 +518,7 @@ final class WingmanStore {
         if let mem = snap["active_memory_mb"] as? Double { activeMemoryMb = mem }
         if let ml = snap["model_loaded"] as? Bool { modelLoaded = ml }
         if let rl = snap["router_loaded"] as? Bool { routerLoaded = rl }
+        if let va = snap["voice_active"] as? Bool { voiceActive = va }
         if let act = snap["active_action"] as? String, !act.isEmpty { activeAction = act }
     }
 
@@ -373,6 +526,24 @@ final class WingmanStore {
         switch method {
         case "state.snapshot":
             applySnapshot(params)
+        case "cabin.voice_partial":
+            voicePartial = (params["text"] as? String) ?? ""
+        case "cabin.voice_chunk":
+            let txt = (params["text"] as? String) ?? ""
+            if !txt.isEmpty {
+                timeline.append(ChatEntry(role: "user", text: txt, route: "VOICE"))
+                activeAction = "Heard: \(txt)"
+            }
+        case "cabin.voice_phrase":
+            let txt = (params["text"] as? String) ?? ""
+            if !txt.isEmpty {
+                timeline.append(ChatEntry(role: "assistant", text: txt, route: "VOICE"))
+            }
+        case "cabin.barge_in":
+            activeAction = "Interrupted"
+        case "cabin.voice_error":
+            voiceActive = false
+            statusError = (params["message"] as? String) ?? "Voice error"
         case "cabin.delta":
             if let s = params["spoken"] as? String { streamingReply += s }
             if let t = params["thinking"] as? String { streamingThinking += t }

@@ -155,6 +155,42 @@ async def _run_ipc_daemon_assertions(cfg: WingmanConfig) -> None:
 
             hangar, err, _ = await _rpc(reader, writer, "2", "hangar.list")
             assert err is None and any(s["name"] == "system" for s in hangar["skills"])
+            assert hangar["user_skills_dir"]
+            assert all("source_dir" in s for s in hangar["skills"])
+
+            # 2b. Create a skill template in Hangar + connect Composio + add MCP + toggle voice dry-run
+            created, err, _ = await _rpc(
+                reader, writer, "2b", "hangar.install", {"name": "notes_helper", "description": "Read Apple Notes"}
+            )
+            assert err is None and created["name"] == "notes_helper"
+            assert (cfg.paths.skills_dir / "notes_helper" / "manifest.json").exists()
+
+            comp, err, _ = await _rpc(
+                reader,
+                writer,
+                "2c",
+                "fleet.connect_composio",
+                {"api_key": "cmp_secret_123", "provider": "gmail", "account_label": "school"},
+            )
+            assert err is None and comp["composio_connected"] is True
+            assert orch.keychain.get("composio.api_key") == "cmp_secret_123"
+            # Verify secret never leaks into config.toml
+            assert "cmp_secret_123" not in cfg.paths.config_file.read_text(encoding="utf-8")
+
+            mcp_res, err, _ = await _rpc(
+                reader,
+                writer,
+                "2d",
+                "fleet.add_mcp",
+                {"name": "github", "transport": "http", "url": "https://example.com/mcp", "connect_now": False},
+            )
+            assert err is None and mcp_res["name"] == "github"
+            assert "[mcp.github]" in cfg.paths.config_file.read_text(encoding="utf-8")
+
+            v_start, err, _ = await _rpc(reader, writer, "2e", "cabin.voice_start", {"dry_run": True})
+            assert err is None
+            v_stop, err, _ = await _rpc(reader, writer, "2f", "cabin.voice_stop")
+            assert err is None and v_stop["voice_active"] is False
 
             # 2. Send text and receive streaming delta + turn_complete
             res, err, pushed = await _rpc(reader, writer, "3", "cabin.send_text", {"text": "Hi"})

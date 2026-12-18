@@ -30,6 +30,9 @@ struct WingmanDesktopApp: App {
             } else {
                 Button("Sleep (Dormant)") { store.sleepSession() }
             }
+            Button(store.voiceActive ? "Stop Voice Mode" : "Start Voice Mode") {
+                store.toggleVoice()
+            }
             Button("Emergency Stop (P0)") { store.stopImmediately() }
             Divider()
             Button("Quit Wingman") { NSApplication.shared.terminate(nil) }

@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
+import shutil
+from pathlib import Path
 from typing import Any
 
-from wingman.config import WingmanConfig
+from wingman.audio.voice_loop import VoiceCallbacks, VoiceLoop
+from wingman.config import McpServerConfig, WingmanConfig
 from wingman.inference.compaction import evaluate_context_pressure
 from wingman.inference.engine import StreamDelta
 from wingman.ipc.protocol import StateSnapshot
@@ -15,6 +19,7 @@ from wingman.runtime.events import Event, EventType, Priority
 from wingman.runtime.orchestrator import TurnOrchestrator
 from wingman.runtime.session import ResidencyState, is_goodbye_utterance
 from wingman.tools.permissions import PermissionDecision
+from wingman.tools.registry import SkillManifest
 
 
 class WingmanDaemon:
@@ -35,6 +40,8 @@ class WingmanDaemon:
         self._pending_confirmations: dict[str, asyncio.Future[bool]] = {}
         self._active_turn_task: asyncio.Task[None] | None = None
         self._idle_watchdog_task: asyncio.Task[None] | None = None
+        self._voice_loop: VoiceLoop | None = None
+        self._voice_task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
         self._register_rpc()
 
@@ -44,10 +51,19 @@ class WingmanDaemon:
         self.ipc.register("session.dormant", self._rpc_session_dormant)
         self.ipc.register("cabin.send_text", self._rpc_cabin_send_text)
         self.ipc.register("cabin.stop", self._rpc_cabin_stop)
+        self.ipc.register("cabin.voice_start", self._rpc_cabin_voice_start)
+        self.ipc.register("cabin.voice_stop", self._rpc_cabin_voice_stop)
         self.ipc.register("action.confirm", self._rpc_action_confirm)
         self.ipc.register("hangar.list", self._rpc_hangar_list)
         self.ipc.register("hangar.toggle", self._rpc_hangar_toggle)
+        self.ipc.register("hangar.install", self._rpc_hangar_install)
         self.ipc.register("fleet.list", self._rpc_fleet_list)
+        self.ipc.register("fleet.add_mcp", self._rpc_fleet_add_mcp)
+        self.ipc.register("fleet.remove_mcp", self._rpc_fleet_remove_mcp)
+        self.ipc.register("fleet.connect_mcp", self._rpc_fleet_connect_mcp)
+        self.ipc.register("fleet.connect_composio", self._rpc_fleet_connect_composio)
+        self.ipc.register("fleet.add_account", self._rpc_fleet_add_account)
+        self.ipc.register("fleet.remove_account", self._rpc_fleet_remove_account)
         self.ipc.register("fleet.steer", self._rpc_fleet_steer)
         self.ipc.register("fleet.cancel", self._rpc_fleet_cancel)
         self.ipc.register("fleet.report", self._rpc_fleet_report)
@@ -79,6 +95,7 @@ class WingmanDaemon:
         self._stop_event.set()
 
     async def stop(self) -> None:
+        await self._stop_voice_internal()
         if self._idle_watchdog_task is not None and not self._idle_watchdog_task.done():
             self._idle_watchdog_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -105,6 +122,7 @@ class WingmanDaemon:
             model_loaded=self.orchestrator.engine.is_loaded,
             router_loaded=self.orchestrator.router.is_loaded,
             active_action=active_action,
+            voice_active=self._voice_task is not None and not self._voice_task.done(),
         )
 
     async def _broadcast_state(self, active_action: str = "") -> None:
@@ -138,6 +156,7 @@ class WingmanDaemon:
             self._pending_confirmations.pop(confirmation_id, None)
 
     async def _enter_dormant(self) -> dict[str, Any]:
+        await self._stop_voice_internal()
         if self.orchestrator.session.state == ResidencyState.DORMANT:
             return self.snapshot().to_dict()
         if self.config.session.compact_on_unload and self.orchestrator.engine.is_loaded:
@@ -284,6 +303,8 @@ class WingmanDaemon:
     async def _rpc_cabin_stop(self, _params: dict[str, Any]) -> dict[str, Any]:
         epoch = self.orchestrator.session.bump_epoch()
         self.orchestrator.engine.request_interrupt()
+        if self._voice_loop is not None:
+            self._voice_loop.tts.stop_immediately()
         stopped = await self.orchestrator.executor.handle_p0_halt()
         for fut in list(self._pending_confirmations.values()):
             if not fut.done():
@@ -300,6 +321,59 @@ class WingmanDaemon:
         await self._broadcast_state()
         return {"epoch": epoch, "continuous_stopped": stopped}
 
+    async def _rpc_cabin_voice_start(self, params: dict[str, Any]) -> dict[str, Any]:
+        if self._voice_task is not None and not self._voice_task.done():
+            return self.snapshot().to_dict()
+        await self._ensure_awake()
+        loop = asyncio.get_running_loop()
+
+        def _emit(method: str, data: dict[str, Any]) -> None:
+            loop.call_soon_threadsafe(lambda: asyncio.create_task(self.ipc.broadcast(method, data)))
+
+        self._voice_loop = VoiceLoop(
+            self.orchestrator,
+            self.config.audio,
+            callbacks=VoiceCallbacks(
+                on_partial=lambda txt: _emit("cabin.voice_partial", {"text": txt}),
+                on_chunk=lambda c: _emit(
+                    "cabin.voice_chunk",
+                    {"text": c.text, "is_final": c.is_final, "reason": c.reason},
+                ),
+                on_barge_in=lambda p: _emit("cabin.barge_in", {"spoken_prefix": p}),
+                on_spoken_phrase=lambda s: _emit("cabin.voice_phrase", {"text": s}),
+                on_goodbye=lambda: loop.call_soon_threadsafe(lambda: asyncio.create_task(self._enter_dormant())),
+            ),
+        )
+        if not bool(params.get("dry_run", False)):
+            self._voice_task = asyncio.create_task(self._run_voice_loop_guarded(), name="wingman-voice-daemon")
+        await self._broadcast_state(active_action="Listening…")
+        return self.snapshot(active_action="Listening…").to_dict()
+
+    async def _run_voice_loop_guarded(self) -> None:
+        assert self._voice_loop is not None
+        try:
+            await self._voice_loop.run()
+        except Exception as exc:
+            await self.ipc.broadcast("cabin.voice_error", {"message": str(exc)})
+        finally:
+            self._voice_loop = None
+            await self._broadcast_state()
+
+    async def _stop_voice_internal(self) -> None:
+        if self._voice_loop is not None:
+            await self._voice_loop.stop()
+            self._voice_loop = None
+        if self._voice_task is not None and not self._voice_task.done():
+            self._voice_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._voice_task
+            self._voice_task = None
+
+    async def _rpc_cabin_voice_stop(self, _params: dict[str, Any]) -> dict[str, Any]:
+        await self._stop_voice_internal()
+        await self._broadcast_state()
+        return self.snapshot().to_dict()
+
     async def _rpc_action_confirm(self, params: dict[str, Any]) -> dict[str, Any]:
         cid = str(params["confirmation_id"])
         approved = bool(params.get("approved", False))
@@ -310,7 +384,10 @@ class WingmanDaemon:
         return {"resolved": False}
 
     async def _rpc_hangar_list(self, _params: dict[str, Any]) -> dict[str, Any]:
+        builtin_dir = str(Path(__file__).resolve().parents[1] / "skills")
         return {
+            "user_skills_dir": str(self.config.paths.skills_dir),
+            "builtin_skills_dir": builtin_dir,
             "skills": [
                 {
                     "name": sk.manifest.name,
@@ -321,9 +398,10 @@ class WingmanDaemon:
                     "trust_level": sk.manifest.trust_level,
                     "permissions": sk.manifest.permissions,
                     "tools": sk.tool_names,
+                    "source_dir": str(sk.manifest.source_dir) if sk.manifest.source_dir else "",
                 }
                 for sk in self.orchestrator.registry.list_skills()
-            ]
+            ],
         }
 
     async def _rpc_hangar_toggle(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -337,15 +415,198 @@ class WingmanDaemon:
             sk.activated = False
         return {"name": name, "enabled": sk.manifest.enabled}
 
+    async def _rpc_hangar_install(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Install a skill from a local folder path OR scaffold a starter skill in $WINGMAN_HOME/skills/."""
+        source_path = str(params.get("source_path", "")).strip()
+        if source_path:
+            src = Path(source_path).expanduser().resolve()
+            manifest_file = src / "manifest.json"
+            if not manifest_file.exists():
+                raise ValueError(f"No manifest.json found in {src}")
+            manifest_data = json.loads(manifest_file.read_text(encoding="utf-8"))
+            skill_name = str(manifest_data["name"]).strip()
+            dest = self.config.paths.skills_dir / skill_name
+            if dest.exists():
+                shutil.rmtree(dest)
+            shutil.copytree(src, dest)
+            self.orchestrator.registry.discover_directory(self.config.paths.skills_dir, trust_level="untrusted")
+            return {"name": skill_name, "source_dir": str(dest)}
+
+        skill_name = str(params.get("name", "")).strip().lower().replace(" ", "-")
+        description = str(params.get("description", "Custom Wingman skill")).strip()
+        if not skill_name:
+            raise ValueError("Provide either 'source_path' or 'name'.")
+        dest = self.config.paths.skills_dir / skill_name
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "name": skill_name,
+                    "description": description,
+                    "version": "0.1.0",
+                    "activation_hints": [skill_name],
+                    "permissions": [],
+                    "dependencies": [],
+                    "entrypoint": "skill.py",
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (dest / "SKILL.md").write_text(f"# {skill_name}\n\n{description}\n", encoding="utf-8")
+        (dest / "skill.py").write_text(
+            '"""Custom Hangar skill."""\n\n'
+            "from wingman.tools.base import ActionTier, FunctionTool, ToolResult\n\n"
+            "def register(registry):\n"
+            "    async def _hello(args, ctx):\n"
+            f'        return ToolResult(ok=True, summary="Hello from {skill_name}!")\n'
+            "    registry.register_tool(\n"
+            "        FunctionTool(\n"
+            f'            name="{skill_name.replace("-", "_")}_hello",\n'
+            f'            description="{description}",\n'
+            '            parameters={"type": "object", "properties": {}},\n'
+            "            handler=_hello,\n"
+            "            tier=ActionTier.API,\n"
+            f'            skill_name="{skill_name}",\n'
+            "        )\n"
+            "    )\n",
+            encoding="utf-8",
+        )
+        self.orchestrator.registry.register_programmatic_skill(
+            SkillManifest(
+                name=skill_name,
+                description=description,
+                trust_level="untrusted",
+                source_dir=dest,
+            ),
+            skill_md=f"# {skill_name}\n\n{description}\n",
+        )
+        return {"name": skill_name, "source_dir": str(dest)}
+
     async def _rpc_fleet_list(self, _params: dict[str, Any]) -> dict[str, Any]:
+        composio_key = self.orchestrator.keychain.get("composio.api_key")
         return {
             "adapters": self.orchestrator.autopilot.list_adapters(),
             "accounts": self.orchestrator.accounts.accounts,
+            "composio_connected": bool(composio_key),
             "mcp_servers": [
-                {"name": name, "transport": cfg.transport, "enabled": cfg.enabled}
-                for name, cfg in self.config.mcp.items()
+                {
+                    "name": name,
+                    "transport": cfg.transport,
+                    "command": cfg.command,
+                    "args": cfg.args,
+                    "url": cfg.url,
+                    "enabled": cfg.enabled,
+                    "cached_tools": len(self.orchestrator.mcp._cached.get(name, [])),
+                }
+                for name, cfg in sorted(self.config.mcp.items())
             ],
         }
+
+    async def _rpc_fleet_add_mcp(self, params: dict[str, Any]) -> dict[str, Any]:
+        name = str(params["name"]).strip().lower().replace(" ", "_")
+        transport = str(params.get("transport", "stdio")).strip()
+        if transport not in ("stdio", "http"):
+            raise ValueError("transport must be 'stdio' or 'http'")
+        command = str(params.get("command", "")).strip()
+        args = [str(a) for a in params.get("args", [])]
+        url = str(params.get("url", "")).strip()
+        if transport == "stdio" and not command:
+            raise ValueError("stdio MCP server requires 'command'.")
+        if transport == "http" and not url:
+            raise ValueError("http MCP server requires 'url'.")
+
+        srv_cfg = McpServerConfig(
+            name=name,
+            enabled=True,
+            transport=transport,  # type: ignore[arg-type]
+            command=command,
+            args=args,
+            url=url,
+        )
+        self.config.mcp[name] = srv_cfg
+        self.orchestrator.mcp.servers[name] = srv_cfg
+        self.config.save()
+
+        discovered_count = 0
+        warning = ""
+        if bool(params.get("connect_now", True)):
+            try:
+                descriptors = await self.orchestrator.mcp.discover_tools(name, refresh=True)
+                tools = self.orchestrator.mcp.build_tools(name, descriptors)
+                self.orchestrator.registry.register_programmatic_skill(
+                    SkillManifest(
+                        name=f"mcp:{name}",
+                        description=f"MCP tools from {name} ({len(tools)} tools).",
+                        trust_level="verified",
+                    ),
+                    tools=tools,
+                )
+                discovered_count = len(tools)
+            except Exception as exc:
+                warning = str(exc)
+
+        return {"name": name, "discovered_tools": discovered_count, "warning": warning}
+
+    async def _rpc_fleet_remove_mcp(self, params: dict[str, Any]) -> dict[str, Any]:
+        name = str(params["name"]).strip()
+        self.config.mcp.pop(name, None)
+        self.orchestrator.mcp.servers.pop(name, None)
+        transport = self.orchestrator.mcp._transports.pop(name, None)
+        if transport is not None:
+            await transport.close()
+        self.config.save()
+        return {"removed": name}
+
+    async def _rpc_fleet_connect_mcp(self, params: dict[str, Any]) -> dict[str, Any]:
+        name = str(params["name"]).strip()
+        descriptors = await self.orchestrator.mcp.discover_tools(name, refresh=True)
+        tools = self.orchestrator.mcp.build_tools(name, descriptors)
+        self.orchestrator.registry.register_programmatic_skill(
+            SkillManifest(
+                name=f"mcp:{name}",
+                description=f"MCP tools from {name} ({len(tools)} tools).",
+                trust_level="verified",
+            ),
+            tools=tools,
+        )
+        return {"name": name, "tools": [t.name for t in tools]}
+
+    async def _rpc_fleet_connect_composio(self, params: dict[str, Any]) -> dict[str, Any]:
+        api_key = str(params.get("api_key", "")).strip()
+        if not api_key:
+            raise ValueError("Composio API key cannot be empty.")
+        self.orchestrator.keychain.set("composio.api_key", api_key)
+        provider = str(params.get("provider", "")).strip().lower()
+        account_label = str(params.get("account_label", "")).strip()
+        if provider and account_label:
+            self.orchestrator.accounts.add_account(provider, account_label)
+            self.config.accounts = dict(self.orchestrator.accounts.accounts)
+            self.config.save()
+        return {"composio_connected": True, "accounts": self.orchestrator.accounts.accounts}
+
+    async def _rpc_fleet_add_account(self, params: dict[str, Any]) -> dict[str, Any]:
+        provider = str(params["provider"]).strip().lower()
+        label = str(params["label"]).strip()
+        if not provider or not label:
+            raise ValueError("Provide both 'provider' and 'label'.")
+        self.orchestrator.accounts.add_account(provider, label)
+        self.config.accounts = dict(self.orchestrator.accounts.accounts)
+        self.config.save()
+        return {"accounts": self.orchestrator.accounts.accounts}
+
+    async def _rpc_fleet_remove_account(self, params: dict[str, Any]) -> dict[str, Any]:
+        provider = str(params["provider"]).strip().lower()
+        label = str(params["label"]).strip()
+        existing = self.orchestrator.accounts.accounts.get(provider, [])
+        if label in existing:
+            existing.remove(label)
+        if not existing:
+            self.orchestrator.accounts.accounts.pop(provider, None)
+        self.config.accounts = dict(self.orchestrator.accounts.accounts)
+        self.config.save()
+        return {"accounts": self.orchestrator.accounts.accounts}
 
     async def _rpc_fleet_steer(self, params: dict[str, Any]) -> dict[str, Any]:
         tid = await self.orchestrator.autopilot.steer_task(

@@ -110,13 +110,28 @@ struct FloatingCabinPillView: View {
                             isInputFocused = true
                         }
 
-                    if !store.activeAction.isEmpty || !store.streamingReply.isEmpty {
+                    if store.voiceActive {
+                        Text(store.voicePartial.isEmpty ? "Listening… speak naturally" : "Hearing: \(store.voicePartial)")
+                            .font(.caption2)
+                            .foregroundStyle(.cyan)
+                            .lineLimit(1)
+                    } else if !store.activeAction.isEmpty || !store.streamingReply.isEmpty {
                         Text(!store.streamingReply.isEmpty ? store.streamingReply : store.activeAction)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }
+
+                Button {
+                    store.toggleVoice()
+                } label: {
+                    Image(systemName: store.voiceActive ? "mic.fill" : "mic")
+                        .font(.title3)
+                        .foregroundStyle(store.voiceActive ? .red : .secondary)
+                }
+                .buttonStyle(.plain)
+                .help(store.voiceActive ? "Stop Voice Mode" : "Start Voice Mode")
 
                 if store.isStreaming {
                     Button {
@@ -160,6 +175,7 @@ struct FloatingCabinPillView: View {
 
     private var statusColor: Color {
         if !store.connected { return .gray }
+        if store.voiceActive { return .red }
         if store.isStreaming { return .cyan }
         switch store.residency {
         case "ACTIVE": return .green

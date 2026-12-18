@@ -47,6 +47,7 @@ class StateSnapshot:
     model_loaded: bool
     router_loaded: bool
     active_action: str = ""
+    voice_active: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
