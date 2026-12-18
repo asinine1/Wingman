@@ -1,0 +1,23 @@
+{
+  "name": "computer",
+  "description": "Operate native macOS apps via Accessibility, Apple Vision OCR, on-demand VLM, and CoreGraphics.",
+  "version": "0.1.0",
+  "activation_hints": [
+    "scroll down",
+    "scroll up",
+    "stop scrolling",
+    "click",
+    "what is on screen",
+    "read screen",
+    "type text",
+    "press key",
+    "window"
+  ],
+  "permissions": [
+    "computer.observe",
+    "computer.act",
+    "computer.screen"
+  ],
+  "dependencies": [],
+  "entrypoint": "skill.py"
+}

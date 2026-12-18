@@ -209,6 +209,8 @@ class ActionExecutor:
             )
 
         # 8. Resource locks + execution
+        if context.continuous is None:
+            context.continuous = self.continuous
         await self._emit_bus(context, EventType.TOOL_STARTED, tool_name, call_epoch)
         locks = [self._get_lock(name) for name in sorted(set(tool.resource_locks))]
         result = await self._run_with_locks(locks, tool, resolved_args, context)

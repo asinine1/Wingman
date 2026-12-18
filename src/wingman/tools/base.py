@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from wingman.runtime.bus import EventBus
     from wingman.runtime.session import Session
     from wingman.runtime.supervisor import AutopilotSupervisor
+    from wingman.tools.executor import ContinuousActionController
 
 
 class ActionTier(IntEnum):
@@ -71,6 +72,7 @@ class ExecutionContext:
     accounts: AccountRegistry
     bus: EventBus | None = None
     autopilot: AutopilotSupervisor | None = None
+    continuous: ContinuousActionController | None = None
     confirm_callback: ConfirmCallback | None = None
     env_rev: int = 0
     turn_tainted: bool = False
