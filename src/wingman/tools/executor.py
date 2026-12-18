@@ -9,6 +9,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from wingman.audio.chunker import is_safe_mid_utterance_tool
 from wingman.runtime.events import Event, EventType, Priority
 
 from .base import ExecutionContext, Tool, ToolResult
@@ -146,7 +147,13 @@ class ActionExecutor:
         if err is not None:
             return ToolResult(ok=False, summary=f"Invalid arguments for {tool_name}: {err}")
 
-        # 4. Permission check
+        # 4. Permission & mid-utterance safety check
+        if context.mid_utterance and not is_safe_mid_utterance_tool(tool.name):
+            return ToolResult(
+                ok=False,
+                summary=f"Deferred {tool.name!r} until speech ends (mid-utterance safety gate).",
+                warnings=["MID_UTTERANCE_DEFERRED"],
+            )
         decision = self.policy.evaluate(tool)
         if decision == PermissionDecision.DENY:
             context.blackbox.log_audit(

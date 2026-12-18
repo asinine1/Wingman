@@ -75,6 +75,7 @@ class ExecutionContext:
     env_rev: int = 0
     turn_tainted: bool = False
     active_source: str = "user"
+    mid_utterance: bool = False
 
 
 @dataclass(slots=True)

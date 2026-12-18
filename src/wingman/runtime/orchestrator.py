@@ -120,7 +120,7 @@ class TurnOrchestrator:
         self.engine.close()
         self.blackbox.close()
 
-    def make_context(self) -> ExecutionContext:
+    def make_context(self, *, mid_utterance: bool = False) -> ExecutionContext:
         return ExecutionContext(
             session=self.session,
             paths=self.config.paths,
@@ -131,6 +131,7 @@ class TurnOrchestrator:
             bus=self.bus,
             autopilot=self.autopilot,
             confirm_callback=self.confirm_callback,
+            mid_utterance=mid_utterance,
         )
 
     async def run_turn(
@@ -138,6 +139,7 @@ class TurnOrchestrator:
         text: str,
         *,
         forced_mode: str | None = None,
+        mid_utterance: bool = False,
         on_delta: Callable[[StreamDelta], None] | None = None,
         on_tool_result: Callable[[str, dict[str, Any], Any], None] | None = None,
         max_tool_rounds: int = 6,
@@ -177,7 +179,7 @@ class TurnOrchestrator:
         mode = forced_mode or ("THINK" if decision.outcome == RouteOutcome.THINK else "DIRECT")
         self.session.touch()
         epoch = self.session.generation_epoch
-        ctx = self.make_context()
+        ctx = self.make_context(mid_utterance=mid_utterance)
 
         outcome = await self.engine.generate_user_turn(
             text,

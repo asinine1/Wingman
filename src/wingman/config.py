@@ -54,6 +54,13 @@ class AudioConfig:
     listen_during_dormancy: bool = False
     prebuffer_seconds: float = 1.0
     speech_rate: float = 1.0
+    sample_rate: int = 16000
+    stt_model: str = "mlx-community/parakeet-tdt-0.6b-v2"
+    tts_model: str = "mlx-community/Kokoro-82M-bf16"
+    tts_voice: str = "af_heart"
+    vad_model: str = "mlx-community/silero-vad"
+    barge_in_min_speech_ms: int = 120
+    actionable_pause_ms: int = 260
 
 
 @dataclass(slots=True)

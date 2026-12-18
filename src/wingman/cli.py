@@ -269,6 +269,37 @@ async def _run_chat(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _run_voice(args: argparse.Namespace) -> int:
+    from wingman.audio.voice_loop import VoiceCallbacks, VoiceLoop
+
+    cfg = WingmanConfig.load()
+    if args.model:
+        cfg.inference.model_path = args.model
+    if args.no_router:
+        cfg.router.enabled = False
+
+    orch = TurnOrchestrator(cfg)
+    print("Wingman Voice (Phase 3 full-duplex) — warming up models...")
+    warm = await orch.startup()
+    print(f"  Core ready (mem={warm['active_memory_mb']:.1f} MB). Listening... Say 'goodbye' to sleep.")
+
+    loop_runner = VoiceLoop(
+        orch,
+        cfg.audio,
+        callbacks=VoiceCallbacks(
+            on_partial=lambda txt: sys.stdout.write(f"\r[hearing] {txt[:72]:<72}") or sys.stdout.flush(),
+            on_chunk=lambda c: print(f"\n[chunk:{c.reason}] {c.text!r}"),
+            on_barge_in=lambda p: print(f"\n[barge-in] interrupted after {p!r}"),
+            on_spoken_phrase=lambda s: print(f"wingman> {s}"),
+        ),
+    )
+    try:
+        await loop_runner.run()
+    finally:
+        await orch.shutdown()
+    return 0
+
+
 def _run_doctor() -> int:
     cfg = WingmanConfig.load()
     resolved = resolve_lfm3_model_path(cfg.inference.model_path)
@@ -299,6 +330,10 @@ def main(argv: list[str] | None = None) -> int:
     bench_p.add_argument("suite", choices=["phase0"], help="Benchmark suite to execute")
     bench_p.add_argument("--model", default=None, help="Override model path")
 
+    voice_p = sub.add_parser("voice", help="Launch full-duplex voice mode (Silero + Parakeet + Kokoro)")
+    voice_p.add_argument("--model", default=None, help="Override LFM3 model path")
+    voice_p.add_argument("--no-router", action="store_true", help="Disable laya-mlx router")
+
     sub.add_parser("doctor", help="Check local MLX, LFM3, and laya-mlx environment")
 
     args = parser.parse_args(argv)
@@ -306,6 +341,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_doctor()
     if args.command == "chat":
         return asyncio.run(_run_chat(args))
+    if args.command == "voice":
+        return asyncio.run(_run_voice(args))
     if args.command == "bench" and args.suite == "phase0":
         repo_root = str(Path(__file__).resolve().parents[2])
         if repo_root not in sys.path:
