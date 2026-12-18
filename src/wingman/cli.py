@@ -300,6 +300,25 @@ async def _run_voice(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _run_daemon(args: argparse.Namespace) -> int:
+    import signal
+
+    from wingman.runtime.daemon import WingmanDaemon
+
+    cfg = WingmanConfig.load()
+    if args.model:
+        cfg.inference.model_path = args.model
+    daemon = WingmanDaemon(cfg)
+
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, daemon.request_shutdown)
+
+    print(f"wingmand listening on {cfg.paths.socket_path}")
+    await daemon.run_forever(warmup=not args.no_warmup)
+    return 0
+
+
 def _run_doctor() -> int:
     cfg = WingmanConfig.load()
     resolved = resolve_lfm3_model_path(cfg.inference.model_path)
@@ -334,6 +353,10 @@ def main(argv: list[str] | None = None) -> int:
     voice_p.add_argument("--model", default=None, help="Override LFM3 model path")
     voice_p.add_argument("--no-router", action="store_true", help="Disable laya-mlx router")
 
+    daemon_p = sub.add_parser("daemon", help="Run wingmand UDS IPC daemon for Wingman.app")
+    daemon_p.add_argument("--model", default=None, help="Override LFM3 model path")
+    daemon_p.add_argument("--no-warmup", action="store_true", help="Start dormant until woken over IPC")
+
     sub.add_parser("doctor", help="Check local MLX, LFM3, and laya-mlx environment")
 
     args = parser.parse_args(argv)
@@ -343,6 +366,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_run_chat(args))
     if args.command == "voice":
         return asyncio.run(_run_voice(args))
+    if args.command == "daemon":
+        return asyncio.run(_run_daemon(args))
     if args.command == "bench" and args.suite == "phase0":
         repo_root = str(Path(__file__).resolve().parents[2])
         if repo_root not in sys.path:

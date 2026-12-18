@@ -1,0 +1,115 @@
+import AppKit
+import Carbon
+import SwiftUI
+
+@main
+struct WingmanDesktopApp: App {
+    @NSApplicationDelegateAdaptor(WingmanAppDelegate.self) private var appDelegate
+    @State private var store = WingmanStore()
+
+    var body: some Scene {
+        Window("Wingman", id: "control-center") {
+            ControlCenterView(store: store)
+                .task {
+                    appDelegate.configure(store: store)
+                }
+        }
+
+        MenuBarExtra {
+            Text("Wingman: \(store.connected ? store.residency : "Offline")")
+            Divider()
+            Button("Toggle Floating Cabin (⌥Space)") {
+                appDelegate.toggleFloatingCabin()
+            }
+            Button("Open Control Center") {
+                appDelegate.openControlCenter()
+            }
+            Divider()
+            if store.residency == "DORMANT" {
+                Button("Wake Session") { store.wakeSession() }
+            } else {
+                Button("Sleep (Dormant)") { store.sleepSession() }
+            }
+            Button("Emergency Stop (P0)") { store.stopImmediately() }
+            Divider()
+            Button("Quit Wingman") { NSApplication.shared.terminate(nil) }
+        } label: {
+            Label(
+                "Wingman",
+                systemImage: store.residency == "ACTIVE" ? "waveform.circle.fill" : "waveform.circle"
+            )
+        }
+    }
+}
+
+@MainActor
+final class WingmanAppDelegate: NSObject, NSApplicationDelegate {
+    private let floatingController = FloatingCabinWindowController()
+    private var hotKeyRef: EventHotKeyRef?
+    private weak var store: WingmanStore?
+
+    func configure(store: WingmanStore) {
+        guard self.store == nil else { return }
+        self.store = store
+        let repoHint = ProcessInfo.processInfo.environment["WINGMAN_REPO"]
+        store.connectOrLaunch(repoPath: repoHint)
+        floatingController.show(store: store) { [weak self] in
+            self?.openControlCenter()
+        }
+        registerGlobalHotkey()
+    }
+
+    func toggleFloatingCabin() {
+        guard let store else { return }
+        floatingController.toggle(store: store) { [weak self] in
+            self?.openControlCenter()
+        }
+    }
+
+    func focusFloatingCabin() {
+        guard let store else { return }
+        floatingController.focusInput(store: store) { [weak self] in
+            self?.openControlCenter()
+        }
+    }
+
+    func openControlCenter() {
+        NSApp.activate(ignoringOtherApps: true)
+        for window in NSApp.windows where !(window is NSPanel) {
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+    }
+
+    private func registerGlobalHotkey() {
+        var eventSpec = EventTypeSpec(
+            eventClass: OSType(kEventClassKeyboard),
+            eventKind: UInt32(kEventHotKeyPressed)
+        )
+        let userData = Unmanaged.passUnretained(self).toOpaque()
+        InstallEventHandler(
+            GetApplicationEventTarget(),
+            { _, _, userData in
+                guard let userData else { return noErr }
+                let delegate = Unmanaged<WingmanAppDelegate>.fromOpaque(userData).takeUnretainedValue()
+                Task { @MainActor in
+                    delegate.focusFloatingCabin()
+                }
+                return noErr
+            },
+            1,
+            &eventSpec,
+            userData,
+            nil
+        )
+        let hotKeyId = EventHotKeyID(signature: 0x574D4E31, id: 1) // 'WMN1'
+        RegisterEventHotKey(
+            UInt32(kVK_Space),
+            UInt32(optionKey),
+            hotKeyId,
+            GetApplicationEventTarget(),
+            0,
+            &hotKeyRef
+        )
+    }
+}
