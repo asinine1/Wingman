@@ -17,6 +17,9 @@ enum PillDockEdge: String, CaseIterable, Sendable {
 @Observable
 final class PillLayoutState {
     var edge: PillDockEdge = PillLayoutState.loadSavedEdge()
+    var isHovered = false
+    var isExpanded = false
+    var isInputFocused = false
     var showQuickInput = false
 
     func saveEdge(_ newEdge: PillDockEdge) {
@@ -121,20 +124,25 @@ private final class DragGripNSView: NSView {
     }
 }
 
-/// Skydive-inspired floating Cabin companion pill with 4-edge snapping & orientation.
+/// Skydive-inspired floating Cabin companion pill:
+/// - Defaults to compact resting size at bottom-center.
+/// - Immediate hover focus highlight at 0ms; expands after macOS spring-loading dwell (~0.55s).
+/// - Snaps to centered bottom, top, left, or right edge and orients vertically on left/right.
 @MainActor
 final class FloatingCabinWindowController {
     private var panel: KeyableFloatingPanel?
     let layoutState = PillLayoutState()
 
-    private let horizontalSize = NSSize(width: 580, height: 76)
-    private let verticalSize = NSSize(width: 74, height: 356)
+    private let compactHorizontalSize = NSSize(width: 176, height: 54)
+    private let expandedHorizontalSize = NSSize(width: 580, height: 78)
+    private let compactVerticalSize = NSSize(width: 56, height: 148)
+    private let expandedVerticalSize = NSSize(width: 74, height: 356)
     private let edgeMargin: CGFloat = 22
 
     func show(store: WingmanStore, onOpenControlCenter: @escaping () -> Void) {
         store.pillVisible = true
         if let existing = panel {
-            snap(window: existing, to: layoutState.edge, animate: false)
+            snap(window: existing, to: layoutState.edge, expanded: effectiveExpanded(store: store), animate: false)
             existing.orderFrontRegardless()
             return
         }
@@ -143,10 +151,15 @@ final class FloatingCabinWindowController {
             store: store,
             layout: layoutState,
             onRequestFocus: { [weak self] in
-                self?.panel?.makeKeyAndOrderFront(nil)
+                guard let self else { return }
+                self.setExpanded(true, store: store, focusPanel: true)
+            },
+            onLayoutExpansionChanged: { [weak self] expanded in
+                guard let self, let p = self.panel else { return }
+                self.snap(window: p, to: self.layoutState.edge, expanded: expanded, animate: true)
             },
             onDragEnded: { [weak self] window in
-                self?.snapToNearestEdge(window: window)
+                self?.snapToNearestEdge(window: window, store: store)
             },
             onDismiss: { [weak self] in
                 self?.dismiss(store: store)
@@ -154,7 +167,8 @@ final class FloatingCabinWindowController {
             onOpenControlCenter: onOpenControlCenter
         )
         let hosting = NSHostingController(rootView: content)
-        let initialSize = layoutState.edge.isVertical ? verticalSize : horizontalSize
+        let initialExpanded = effectiveExpanded(store: store)
+        let initialSize = targetSize(for: layoutState.edge, expanded: initialExpanded)
         let p = KeyableFloatingPanel(
             contentRect: NSRect(origin: .zero, size: initialSize),
             styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
@@ -171,12 +185,15 @@ final class FloatingCabinWindowController {
         p.contentViewController = hosting
 
         self.panel = p
-        snap(window: p, to: layoutState.edge, animate: false)
+        snap(window: p, to: layoutState.edge, expanded: initialExpanded, animate: false)
         p.orderFrontRegardless()
     }
 
     func dismiss(store: WingmanStore) {
         layoutState.showQuickInput = false
+        layoutState.isHovered = false
+        layoutState.isExpanded = false
+        layoutState.isInputFocused = false
         panel?.orderOut(nil)
         store.pillVisible = false
     }
@@ -191,70 +208,80 @@ final class FloatingCabinWindowController {
 
     func focusInput(store: WingmanStore, onOpenControlCenter: @escaping () -> Void) {
         show(store: store, onOpenControlCenter: onOpenControlCenter)
-        panel?.makeKeyAndOrderFront(nil)
+        setExpanded(true, store: store, focusPanel: true)
         if layoutState.edge.isVertical {
             layoutState.showQuickInput = true
         }
     }
 
-    private func snapToNearestEdge(window: NSWindow) {
+    private func setExpanded(_ expanded: Bool, store: WingmanStore, focusPanel: Bool) {
+        layoutState.isExpanded = expanded
+        if let p = panel {
+            snap(window: p, to: layoutState.edge, expanded: expanded || effectiveExpanded(store: store), animate: true)
+            if focusPanel {
+                p.makeKeyAndOrderFront(nil)
+            }
+        }
+    }
+
+    private func effectiveExpanded(store: WingmanStore) -> Bool {
+        layoutState.isExpanded
+            || layoutState.isInputFocused
+            || layoutState.showQuickInput
+            || store.isStreaming
+            || store.voiceActive
+            || store.pendingConfirmation != nil
+            || !store.inputText.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    private func targetSize(for edge: PillDockEdge, expanded: Bool) -> NSSize {
+        if edge.isVertical {
+            return expanded ? expandedVerticalSize : compactVerticalSize
+        }
+        return expanded ? expandedHorizontalSize : compactHorizontalSize
+    }
+
+    private func snapToNearestEdge(window: NSWindow, store: WingmanStore) {
         let screen = window.screen ?? NSScreen.main
         guard let visible = screen?.visibleFrame else { return }
 
         let center = NSPoint(x: window.frame.midX, y: window.frame.midY)
-        let distBottom = abs(center.y - visible.minY)
-        let distTop = abs(visible.maxY - center.y)
-        let distLeft = abs(center.x - visible.minX)
-        let distRight = abs(visible.maxX - center.x)
-
         let candidates: [(PillDockEdge, CGFloat)] = [
-            (.bottom, distBottom),
-            (.top, distTop),
-            (.left, distLeft),
-            (.right, distRight),
+            (.bottom, abs(center.y - visible.minY)),
+            (.top, abs(visible.maxY - center.y)),
+            (.left, abs(center.x - visible.minX)),
+            (.right, abs(visible.maxX - center.x)),
         ]
         let nearest = candidates.min(by: { $0.1 < $1.1 })?.0 ?? .bottom
         layoutState.saveEdge(nearest)
         if !nearest.isVertical {
             layoutState.showQuickInput = false
         }
-        snap(window: window, to: nearest, animate: true)
+        snap(window: window, to: nearest, expanded: effectiveExpanded(store: store), animate: true)
     }
 
-    private func snap(window: NSWindow, to edge: PillDockEdge, animate: Bool) {
+    private func snap(window: NSWindow, to edge: PillDockEdge, expanded: Bool, animate: Bool) {
         let screen = window.screen ?? NSScreen.main
         guard let visible = screen?.visibleFrame else { return }
 
-        let targetSize = edge.isVertical ? verticalSize : horizontalSize
+        let size = targetSize(for: edge, expanded: expanded)
         let origin: NSPoint
         switch edge {
         case .bottom:
-            origin = NSPoint(
-                x: visible.midX - targetSize.width / 2.0,
-                y: visible.minY + edgeMargin
-            )
+            origin = NSPoint(x: visible.midX - size.width / 2.0, y: visible.minY + edgeMargin)
         case .top:
-            origin = NSPoint(
-                x: visible.midX - targetSize.width / 2.0,
-                y: visible.maxY - targetSize.height - edgeMargin
-            )
+            origin = NSPoint(x: visible.midX - size.width / 2.0, y: visible.maxY - size.height - edgeMargin)
         case .left:
-            origin = NSPoint(
-                x: visible.minX + edgeMargin,
-                y: visible.midY - targetSize.height / 2.0
-            )
+            origin = NSPoint(x: visible.minX + edgeMargin, y: visible.midY - size.height / 2.0)
         case .right:
-            origin = NSPoint(
-                x: visible.maxX - targetSize.width - edgeMargin,
-                y: visible.midY - targetSize.height / 2.0
-            )
+            origin = NSPoint(x: visible.maxX - size.width - edgeMargin, y: visible.midY - size.height / 2.0)
         }
 
-        let targetFrame = NSRect(origin: origin, size: targetSize)
+        let targetFrame = NSRect(origin: origin, size: size)
         if animate {
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.20
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                ctx.duration = 0.24
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 window.animator().setFrame(targetFrame, display: true)
             }
         } else {
@@ -267,23 +294,132 @@ struct FloatingCabinPillView: View {
     @Bindable var store: WingmanStore
     @Bindable var layout: PillLayoutState
     let onRequestFocus: () -> Void
+    let onLayoutExpansionChanged: @MainActor (Bool) -> Void
     let onDragEnded: @MainActor (NSWindow) -> Void
     let onDismiss: () -> Void
     let onOpenControlCenter: () -> Void
-    @FocusState private var isInputFocused: Bool
+
+    @FocusState private var fieldFocused: Bool
+    @State private var hoverDwellTask: Task<Void, Never>?
+    @State private var collapseTask: Task<Void, Never>?
+
+    // Aligned with macOS spring-loading hover delay (`com.apple.springing.delay` = 0.5s).
+    private let hoverExpandDelayMs: UInt64 = 550
+    private let hoverCollapseGraceMs: UInt64 = 380
+
+    private var shouldShowExpanded: Bool {
+        layout.isExpanded
+            || layout.isInputFocused
+            || layout.showQuickInput
+            || store.isStreaming
+            || store.voiceActive
+            || store.pendingConfirmation != nil
+            || !store.inputText.trimmingCharacters(in: .whitespaces).isEmpty
+    }
 
     var body: some View {
         Group {
             if layout.edge.isVertical {
-                verticalPill
+                shouldShowExpanded ? AnyView(verticalExpandedPill) : AnyView(verticalCompactPill)
             } else {
-                horizontalPill
+                shouldShowExpanded ? AnyView(horizontalExpandedPill) : AnyView(horizontalCompactPill)
             }
+        }
+        .scaleEffect(layout.isHovered && !shouldShowExpanded ? 1.03 : 1.0)
+        .animation(.spring(response: 0.28, dampingFraction: 0.82), value: shouldShowExpanded)
+        .animation(.easeOut(duration: 0.16), value: layout.isHovered)
+        .onHover { hovering in
+            handleHoverChange(hovering)
+        }
+        .onChange(of: fieldFocused) { _, focused in
+            layout.isInputFocused = focused
+        }
+        .onChange(of: shouldShowExpanded) { _, expanded in
+            onLayoutExpansionChanged(expanded)
         }
         .padding(6)
     }
 
-    private var horizontalPill: some View {
+    private func handleHoverChange(_ hovering: Bool) {
+        layout.isHovered = hovering
+        if hovering {
+            collapseTask?.cancel()
+            collapseTask = nil
+            guard !layout.isExpanded else { return }
+            hoverDwellTask?.cancel()
+            hoverDwellTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(hoverExpandDelayMs))
+                guard !Task.isCancelled, layout.isHovered else { return }
+                layout.isExpanded = true
+            }
+        } else {
+            hoverDwellTask?.cancel()
+            hoverDwellTask = nil
+            collapseTask?.cancel()
+            collapseTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(hoverCollapseGraceMs))
+                guard !Task.isCancelled, !layout.isHovered else { return }
+                layout.isExpanded = false
+            }
+        }
+    }
+
+    // --- Compact Resting States ---
+
+    private var horizontalCompactPill: some View {
+        HStack(spacing: 10) {
+            DragGripView(isVertical: false, onDragEnded: onDragEnded)
+                .frame(width: 14, height: 22)
+                .help("Drag to bottom, top, left, or right edge")
+
+            statusOrb
+
+            Text("Wingman")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.primary.opacity(layout.isHovered ? 0.95 : 0.78))
+
+            micButton
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(
+            Capsule().strokeBorder(.white.opacity(layout.isHovered ? 0.34 : 0.14), lineWidth: 1)
+        )
+        .contentShape(Capsule())
+        .onTapGesture {
+            layout.isExpanded = true
+            onRequestFocus()
+            fieldFocused = true
+        }
+    }
+
+    private var verticalCompactPill: some View {
+        VStack(spacing: 12) {
+            DragGripView(isVertical: true, onDragEnded: onDragEnded)
+                .frame(width: 22, height: 14)
+                .help("Drag to snap to any screen edge")
+
+            statusOrb
+            micButton
+        }
+        .padding(.vertical, 14)
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(
+            Capsule().strokeBorder(.white.opacity(layout.isHovered ? 0.34 : 0.14), lineWidth: 1)
+        )
+        .contentShape(Capsule())
+        .onTapGesture {
+            layout.isExpanded = true
+            onRequestFocus()
+        }
+    }
+
+    // --- Expanded Active States ---
+
+    private var horizontalExpandedPill: some View {
         VStack(spacing: 6) {
             if let conf = store.pendingConfirmation {
                 confirmationBanner(conf)
@@ -300,11 +436,11 @@ struct FloatingCabinPillView: View {
                     TextField("Ask Wingman…", text: $store.inputText)
                         .textFieldStyle(.plain)
                         .font(.system(size: 14))
-                        .focused($isInputFocused)
+                        .focused($fieldFocused)
                         .onSubmit { store.sendInput() }
                         .onTapGesture {
                             onRequestFocus()
-                            isInputFocused = true
+                            fieldFocused = true
                         }
 
                     subtitleView
@@ -320,12 +456,12 @@ struct FloatingCabinPillView: View {
             .padding(.vertical, 10)
             .background(.ultraThinMaterial, in: Capsule())
             .overlay(
-                Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 1)
+                Capsule().strokeBorder(.white.opacity(0.24), lineWidth: 1)
             )
         }
     }
 
-    private var verticalPill: some View {
+    private var verticalExpandedPill: some View {
         VStack(spacing: 12) {
             DragGripView(isVertical: true, onDragEnded: onDragEnded)
                 .frame(width: 24, height: 16)
@@ -358,9 +494,7 @@ struct FloatingCabinPillView: View {
                     TextField("Ask Wingman…", text: $store.inputText)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 280)
-                        .onSubmit {
-                            store.sendInput()
-                        }
+                        .onSubmit { store.sendInput() }
                     subtitleView
                 }
                 .padding(12)
@@ -379,7 +513,7 @@ struct FloatingCabinPillView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(
-            Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 1)
+            Capsule().strokeBorder(.white.opacity(0.24), lineWidth: 1)
         )
     }
 
