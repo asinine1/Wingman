@@ -1,5 +1,44 @@
+import Carbon
 import Foundation
 import Observation
+
+struct ShortcutSpec: Codable, Equatable, Sendable {
+    var keyCode: UInt32
+    var carbonModifiers: UInt32
+    var displayLabel: String
+
+    static let defaultCabin = ShortcutSpec(
+        keyCode: UInt32(kVK_Space),
+        carbonModifiers: UInt32(optionKey),
+        displayLabel: "⌥Space"
+    )
+
+    static func from(eventModifiers flags: UInt, keyCode: UInt16, characters: String?) -> ShortcutSpec {
+        var carbonMods: UInt32 = 0
+        var parts: [String] = []
+        // NSEvent.ModifierFlags raw bitmasks: control=1<<18, option=1<<19, shift=1<<17, command=1<<20
+        if (flags & (1 << 18)) != 0 { carbonMods |= UInt32(controlKey); parts.append("⌃") }
+        if (flags & (1 << 19)) != 0 { carbonMods |= UInt32(optionKey); parts.append("⌥") }
+        if (flags & (1 << 17)) != 0 { carbonMods |= UInt32(shiftKey); parts.append("⇧") }
+        if (flags & (1 << 20)) != 0 { carbonMods |= UInt32(cmdKey); parts.append("⌘") }
+
+        let keyName = Self.keyName(for: keyCode, characters: characters)
+        parts.append(keyName)
+        return ShortcutSpec(keyCode: UInt32(keyCode), carbonModifiers: carbonMods, displayLabel: parts.joined())
+    }
+
+    private static func keyName(for keyCode: UInt16, characters: String?) -> String {
+        switch Int(keyCode) {
+        case kVK_Space: return "Space"
+        case kVK_Return: return "↩"
+        case kVK_Tab: return "⇥"
+        case kVK_Escape: return "⎋"
+        default:
+            let ch = (characters ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            return ch.isEmpty ? "Key\(keyCode)" : ch
+        }
+    }
+}
 
 enum WingmanSurface: String, CaseIterable, Identifiable {
     case cabin = "Cabin"
@@ -110,6 +149,9 @@ final class WingmanStore {
     var voicePartial = ""
     var activeAction = ""
     var statusError = ""
+    var pillVisible = true
+    var cabinShortcut: ShortcutSpec = WingmanStore.loadSavedShortcut()
+    var onShortcutChanged: (@MainActor (ShortcutSpec) -> Void)?
 
     var selectedSurface: WingmanSurface = .cabin
     var inputText = ""
@@ -248,6 +290,22 @@ final class WingmanStore {
                 params: ["confirmation_id": conf.id, "approved": approved]
             )
         }
+    }
+
+    func setCabinShortcut(_ spec: ShortcutSpec) {
+        cabinShortcut = spec
+        if let data = try? JSONEncoder().encode(spec) {
+            UserDefaults.standard.set(data, forKey: "wingman.cabinShortcut")
+        }
+        onShortcutChanged?(spec)
+    }
+
+    static func loadSavedShortcut() -> ShortcutSpec {
+        guard let data = UserDefaults.standard.data(forKey: "wingman.cabinShortcut"),
+              let spec = try? JSONDecoder().decode(ShortcutSpec.self, from: data) else {
+            return .defaultCabin
+        }
+        return spec
     }
 
     func toggleVoice() {

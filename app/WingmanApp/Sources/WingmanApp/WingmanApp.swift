@@ -18,7 +18,7 @@ struct WingmanDesktopApp: App {
         MenuBarExtra {
             Text("Wingman: \(store.connected ? store.residency : "Offline")")
             Divider()
-            Button("Toggle Floating Cabin (⌥Space)") {
+            Button("Toggle Floating Cabin (\(store.cabinShortcut.displayLabel))") {
                 appDelegate.toggleFloatingCabin()
             }
             Button("Open Control Center") {
@@ -49,6 +49,7 @@ struct WingmanDesktopApp: App {
 final class WingmanAppDelegate: NSObject, NSApplicationDelegate {
     private let floatingController = FloatingCabinWindowController()
     private var hotKeyRef: EventHotKeyRef?
+    private var hotKeyHandlerInstalled = false
     private weak var store: WingmanStore?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -58,12 +59,15 @@ final class WingmanAppDelegate: NSObject, NSApplicationDelegate {
     func configure(store: WingmanStore) {
         guard self.store == nil else { return }
         self.store = store
+        store.onShortcutChanged = { [weak self] spec in
+            self?.registerGlobalHotkey(spec: spec)
+        }
         let repoHint = ProcessInfo.processInfo.environment["WINGMAN_REPO"]
         store.connectOrLaunch(repoPath: repoHint)
         floatingController.show(store: store) { [weak self] in
             self?.openControlCenter()
         }
-        registerGlobalHotkey()
+        registerGlobalHotkey(spec: store.cabinShortcut)
     }
 
     func toggleFloatingCabin() {
@@ -88,31 +92,40 @@ final class WingmanAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func registerGlobalHotkey() {
-        var eventSpec = EventTypeSpec(
-            eventClass: OSType(kEventClassKeyboard),
-            eventKind: UInt32(kEventHotKeyPressed)
-        )
-        let userData = Unmanaged.passUnretained(self).toOpaque()
-        InstallEventHandler(
-            GetApplicationEventTarget(),
-            { _, _, userData in
-                guard let userData else { return noErr }
-                let delegate = Unmanaged<WingmanAppDelegate>.fromOpaque(userData).takeUnretainedValue()
-                Task { @MainActor in
-                    delegate.focusFloatingCabin()
-                }
-                return noErr
-            },
-            1,
-            &eventSpec,
-            userData,
-            nil
-        )
+    private func registerGlobalHotkey(spec: ShortcutSpec) {
+        if let existing = hotKeyRef {
+            UnregisterEventHotKey(existing)
+            hotKeyRef = nil
+        }
+
+        if !hotKeyHandlerInstalled {
+            var eventSpec = EventTypeSpec(
+                eventClass: OSType(kEventClassKeyboard),
+                eventKind: UInt32(kEventHotKeyPressed)
+            )
+            let userData = Unmanaged.passUnretained(self).toOpaque()
+            InstallEventHandler(
+                GetApplicationEventTarget(),
+                { _, _, userData in
+                    guard let userData else { return noErr }
+                    let delegate = Unmanaged<WingmanAppDelegate>.fromOpaque(userData).takeUnretainedValue()
+                    Task { @MainActor in
+                        delegate.focusFloatingCabin()
+                    }
+                    return noErr
+                },
+                1,
+                &eventSpec,
+                userData,
+                nil
+            )
+            hotKeyHandlerInstalled = true
+        }
+
         let hotKeyId = EventHotKeyID(signature: 0x574D4E31, id: 1) // 'WMN1'
         RegisterEventHotKey(
-            UInt32(kVK_Space),
-            UInt32(optionKey),
+            spec.keyCode,
+            spec.carbonModifiers,
             hotKeyId,
             GetApplicationEventTarget(),
             0,

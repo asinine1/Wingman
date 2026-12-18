@@ -529,9 +529,31 @@ private struct FleetSurfaceView: View {
 
 private struct FlightDeckSurfaceView: View {
     @Bindable var store: WingmanStore
+    @State private var isRecordingShortcut = false
+    @State private var keyMonitor: Any?
 
     var body: some View {
         Form {
+            Section("Floating Cabin Overlay") {
+                LabeledContent("Reopen / Focus Shortcut", value: isRecordingShortcut ? "Press new shortcut…" : store.cabinShortcut.displayLabel)
+                HStack {
+                    Button(isRecordingShortcut ? "Cancel Recording" : "Record Shortcut") {
+                        if isRecordingShortcut {
+                            stopRecording()
+                        } else {
+                            startRecording()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button("Reset (⌥Space)") {
+                        stopRecording()
+                        store.setCabinShortcut(.defaultCabin)
+                    }
+                }
+                Text("Press your shortcut anytime to reopen or focus the floating pill if dismissed.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Section("Session & Residency") {
                 LabeledContent("State", value: store.residency)
                 LabeledContent("Generation Epoch", value: "\(store.epoch)")
@@ -565,6 +587,34 @@ private struct FlightDeckSurfaceView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Flight Deck")
+        .onDisappear { stopRecording() }
+    }
+
+    private func startRecording() {
+        isRecordingShortcut = true
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            // Ignore bare modifier keys; require at least one modifier or Esc to cancel.
+            if event.keyCode == 53 && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
+                stopRecording()
+                return nil
+            }
+            let spec = ShortcutSpec.from(
+                eventModifiers: event.modifierFlags.rawValue,
+                keyCode: event.keyCode,
+                characters: event.charactersIgnoringModifiers
+            )
+            store.setCabinShortcut(spec)
+            stopRecording()
+            return nil
+        }
+    }
+
+    private func stopRecording() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+        isRecordingShortcut = false
     }
 }
 
